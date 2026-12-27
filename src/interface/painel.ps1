@@ -260,11 +260,7 @@ function Update-Info($D) {
         if ($gpu) {
             $ui.InfoGPU.Text = ($gpu.Name -replace '\(R\)|\(TM\)', '').Trim()
             $ui.InfoGPUSub.Text = if ($gpus.Count -gt 1) { 'Também: ' + (($gpus | Where-Object Name -ne $gpu.Name | ForEach-Object Name) -join ', ') } else { $gpu.VideoProcessor }
-            $script:DriverUrl = switch -Regex ($gpu.Name) {
-                'NVIDIA'            { 'https://www.nvidia.com/pt-br/drivers/' }
-                'AMD|Radeon'        { 'https://www.amd.com/pt/support/download/drivers.html' }
-                'Intel'             { 'https://www.intel.com.br/content/www/br/pt/support/detect.html' }
-            }
+            $script:DriverUrl = Get-LinkDoDriver $gpu.Name
             $ui.InfoDrv.Text = "$($gpu.DriverVersion)"
             if ($gpu.DriverDate) {
                 $drvAge = [int]((Get-Date) - $gpu.DriverDate).TotalDays
