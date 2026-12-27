@@ -1364,6 +1364,425 @@ $DiagLibrary = {
         $titulo = if ($n -eq 1) { '1 tela azul em 30 dias' } else { "$n telas azuis em 30 dias" }
         New-Resultado -Id telasazuis -Estado urgente -Texto $titulo -Detalhe ($linhas -join "`n") -Dados @{ Total = $n } -Correcao sfc
     }
+    function Test-PcEmDominio { [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain }
+
+    # registro de quem está logado na tela (o técnico pode ter digitado a senha de admin dele)
+    function Get-ChaveUsuario {
+        $sessao = (Get-Process -Id $PID).SessionId
+        $p = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$sessao" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $sid = if ($p) { (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid }
+        if ($sid -and (Test-Path "Registry::HKEY_USERS\$sid")) { "Registry::HKEY_USERS\$sid" } else { 'HKCU:' }
+    }
+
+    # ---------------- internet
+    $Global:AvisoTi = 'PC de empresa: esta configuração pode ser da TI.'
+
+    # Adaptador virtual parado, ou ligado sem rota (Hyper-V, VirtualBox), não conta: vale a placa física ou uma VPN com rota
+    function Get-EstadoRede([object[]]$Adaptadores) {
+        $ligados = @($Adaptadores | Where-Object { $_.Ativo -and ($_.Fisico -or $_.Gateway) })
+        $comIp = @($ligados | Where-Object { $_.Gateway -and @($_.Ips | Where-Object { $_ -and $_ -notmatch '^(169\.254\.|fe80:|127\.|0\.0\.0\.0)' }).Count })
+        @{ Adaptador = $ligados.Count -gt 0; Ip = $comIp.Count -gt 0 }
+    }
+
+    function Get-Adaptadores {
+        $fisicos = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { "$($_.InterfaceGuid)" })
+        foreach ($i in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ("$($i.NetworkInterfaceType)" -eq 'Loopback') { continue }
+            $p = $i.GetIPProperties()
+            @{
+                Ativo   = "$($i.OperationalStatus)" -eq 'Up'
+                Fisico  = $fisicos -contains $i.Id
+                Gateway = @($p.GatewayAddresses | Where-Object { "$($_.Address)" -notin '0.0.0.0', '::' }).Count -gt 0
+                Ips     = @($p.UnicastAddresses | ForEach-Object { "$($_.Address)" })
+            }
+        }
+    }
+
+    function Test-Dns([string]$Nome) {
+        try {
+            $a = [Net.Dns]::BeginGetHostAddresses($Nome, $null, $null)
+            $a.AsyncWaitHandle.WaitOne(3000) -and @([Net.Dns]::EndGetHostAddresses($a)).Count -gt 0
+        } catch { $false }
+    }
+
+    function Test-Porta([string]$Nome, [int]$Porta) {
+        $c = New-Object Net.Sockets.TcpClient
+        try {
+            $a = $c.BeginConnect($Nome, $Porta, $null, $null)
+            if (-not $a.AsyncWaitHandle.WaitOne(3000)) { return $false }
+            $c.EndConnect($a)
+            $true
+        } catch { $false } finally { $c.Close() }
+    }
+
+    Add-Verificacao -Id internet -Nome 'Internet' -Icone globe_20_regular -Limite 15 -Coletar {
+        $rede = Get-EstadoRede @(Get-Adaptadores)
+        $dns = $rede.Ip -and (Test-Dns 'www.msftconnecttest.com')
+        $saida = $dns -and (Test-Porta 'www.msftconnecttest.com' 80)
+        @{ Adaptador = $rede.Adaptador; Ip = $rede.Ip; Dns = $dns; Saida = $saida; Dominio = Test-PcEmDominio }
+    } -Avaliar {
+        param($d)
+        $texto, $correcao =
+            if (-not $d.Adaptador) { 'Nenhuma rede conectada', '' }
+            elseif (-not $d.Ip)    { 'A rede está conectada, mas o PC não recebeu um endereço', 'netreset' }
+            elseif (-not $d.Dns)   { 'O PC não consegue encontrar os endereços dos sites (DNS)', 'limpardns' }
+            elseif (-not $d.Saida) { 'A rede está conectada, mas não chega na internet', 'netreset' }
+        if (-not $texto) { return New-Resultado -Id internet -Estado certo -Texto 'Internet funcionando' -Dados $d }
+        New-Resultado -Id internet -Estado $(if ($d.Dominio) { 'atencao' } else { 'urgente' }) -Texto $texto -Correcao $correcao -Dados $d `
+            -Detalhe $(if ($d.Dominio) { $Global:AvisoTi })
+    }
+
+    # ---------------- som
+    Add-Verificacao -Id som -Nome 'Som' -Icone speaker_2_20_regular -Limite 15 -Coletar {
+        $servicos = @(foreach ($s in Get-Service -Name Audiosrv, AudioEndpointBuilder -ErrorAction SilentlyContinue) {
+            @{ Nome = $s.Name; Rodando = "$($s.Status)" -eq 'Running'; Inicio = "$($s.StartType)" }
+        })
+        # saídas ligadas (DeviceState 1); lido do registro, que vale mesmo com o serviço parado
+        $saidas = try {
+            @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render' |
+                Where-Object { ((Get-ItemProperty -LiteralPath $_.PSPath).DeviceState -band 0xF) -eq 1 }).Count
+        } catch { $null }
+        @{ Servicos = $servicos; Saidas = $saidas }
+    } -Avaliar {
+        param($d)
+        $servicos = @($d.Servicos | Where-Object { $_ })
+        if (-not $servicos.Count) { return New-Resultado -Id som -Estado naoverificado -Texto 'Não deu para ler os serviços de som' -Motivo erro }
+        $parados = @($servicos | Where-Object { -not $_.Rodando })
+        if ($parados.Count) {
+            $texto = if (@($parados | Where-Object { $_.Inicio -eq 'Disabled' }).Count) { 'O som foi desligado no Windows (serviço desativado)' } else { 'O serviço de som está parado' }
+            return New-Resultado -Id som -Estado atencao -Texto $texto -Detalhe (($parados | ForEach-Object { "$($_.Nome): parado, início $($_.Inicio)" }) -join "`n") -Correcao iniciarsom -Dados $d
+        }
+        if ($null -ne $d.Saidas -and $d.Saidas -eq 0) { return New-Resultado -Id som -Estado atencao -Texto 'Nenhuma saída de som ligada' -Dados $d }
+        New-Resultado -Id som -Estado certo -Texto 'Som funcionando' -Dados $d
+    }
+
+    # ---------------- impressora
+    function Test-ImpressoraFisica([string]$Nome, [string]$Driver, [string]$Porta) {
+        -not ("$Nome|$Driver" -match '\bPDF\b|XPS|OneNote|\bFax\b' -or $Porta -match '^(PORTPROMPT|SHRFAX|nul):')
+    }
+
+    Add-Verificacao -Id impressora -Nome 'Impressora' -Icone print_20_regular -Limite 15 -Coletar {
+        $rodando = "$((Get-Service -Name Spooler -ErrorAction SilentlyContinue).Status)" -eq 'Running'
+        $lista = @(); $presos = 0
+        if ($rodando) {
+            $fisicas = @(Get-CimInstance Win32_Printer | Where-Object { Test-ImpressoraFisica $_.Name $_.DriverName $_.PortName })
+            $lista = @(foreach ($p in $fisicas) {
+                @{ Offline = [bool]$p.WorkOffline -or $p.DetectedErrorState -eq 9; Erro = @(4, 6, 7, 8, 10) -contains $p.DetectedErrorState }
+            })
+            if ($fisicas.Count) {
+                $limite = (Get-Date).AddMinutes(-10)
+                # 0x80 = já impresso (impressora configurada para guardar os documentos)
+                $presos = @(Get-CimInstance Win32_PrintJob | Where-Object {
+                    $_.TimeSubmitted -and $_.TimeSubmitted -lt $limite -and -not ($_.StatusMask -band 0x80) -and
+                    @($fisicas.Name) -contains ($_.Name -replace ',\s*\d+$', '')
+                }).Count
+            }
+        } else {
+            # com o spooler parado o Windows não lista impressoras: vem do registro
+            $lista = @(
+                foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' -ErrorAction SilentlyContinue) {
+                    $p = Get-ItemProperty -LiteralPath $k.PSPath
+                    if (Test-ImpressoraFisica $k.PSChildName $p.'Printer Driver' $p.Port) { @{ Offline = $false; Erro = $false } }
+                }
+                foreach ($k in Get-ChildItem "$(Get-ChaveUsuario)\Printers\Connections" -ErrorAction SilentlyContinue) { @{ Offline = $false; Erro = $false } }
+            )
+        }
+        @{ Impressoras = $lista; SpoolerRodando = $rodando; TrabalhosPresos = $presos }
+    } -Avaliar {
+        param($d)
+        $todas = @($d.Impressoras | Where-Object { $_ })
+        if (-not $todas.Count) { return New-Resultado -Id impressora -Estado naoaplica -Texto 'Nenhuma impressora instalada' }
+        if (-not $d.SpoolerRodando) { return New-Resultado -Id impressora -Estado atencao -Texto 'O serviço de impressão está parado' -Correcao printqueue -Dados $d }
+        if ($d.TrabalhosPresos) {
+            return New-Resultado -Id impressora -Estado atencao -Texto "Impressões presas na fila há mais de 10 minutos: $($d.TrabalhosPresos)" -Correcao printqueue -Dados $d
+        }
+        if (@($todas | Where-Object { $_.Erro }).Count) { return New-Resultado -Id impressora -Estado atencao -Texto 'A impressora está avisando um problema (papel, tinta ou tampa)' -Dados $d }
+        if (@($todas | Where-Object { $_.Offline }).Count) { return New-Resultado -Id impressora -Estado atencao -Texto 'Há uma impressora desligada ou desconectada' -Dados $d }
+        New-Resultado -Id impressora -Estado certo -Texto 'Impressora pronta' -Dados $d
+    }
+
+    # ---------------- atualizações
+    # Eventos do Windows Update (19 = instalou, 20 = falhou): sobram só as falhas sem sucesso depois
+    function Select-FalhasSemSucesso([object[]]$Eventos) {
+        $sucesso = @{}
+        foreach ($e in $Eventos) { if ($e.Id -eq 19 -and (-not $sucesso[$e.Pacote] -or $e.Data -gt $sucesso[$e.Pacote])) { $sucesso[$e.Pacote] = $e.Data } }
+        foreach ($e in $Eventos) { if ($e.Id -eq 20 -and (-not $sucesso[$e.Pacote] -or $e.Data -gt $sucesso[$e.Pacote])) { @{ Codigo = $e.Codigo; Pacote = $e.Pacote } } }
+    }
+
+    Add-Verificacao -Id atualizacoes -Nome 'Atualizações' -Icone arrow_sync_20_regular -Limite 15 -Coletar {
+        $eventos = @(foreach ($e in Get-Eventos -Max 1000 -Filtro @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = (Get-Date).AddDays(-30) }) {
+            $campos = @{}
+            foreach ($c in ([xml]$e.ToXml()).Event.EventData.Data) { $campos[$c.Name] = $c.'#text' }
+            @{ Id = $e.Id; Data = $e.TimeCreated; Pacote = "$($campos.updateTitle)"; Codigo = $campos.errorCode }
+        })
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        @{ Falhas = @(Select-FalhasSemSucesso $eventos); Build = [int]$cv.CurrentBuildNumber; Dominio = Test-PcEmDominio }
+    } -Avaliar {
+        param($d)
+        $repetidas = @($d.Falhas | Where-Object { $_ } | Group-Object { $_.Pacote } | Where-Object { $_.Count -ge 3 })
+        $velho = $d.Build -gt 0 -and $d.Build -lt 22000
+        $textos = @(); $detalhes = @()
+        if ($repetidas.Count) {
+            $textos += if ($repetidas.Count -eq 1) { "Uma atualização do Windows falhou $($repetidas[0].Count) vezes em 30 dias" } else { "$($repetidas.Count) atualizações do Windows falham repetidamente" }
+            foreach ($g in $repetidas) { $detalhes += "$($g.Name): $($g.Count) falhas, código $($g.Group[-1].Codigo)" }
+        }
+        if ($velho) {
+            $textos += 'O suporte gratuito do Windows 10 acabou'
+            $detalhes += 'Sem o programa ESU (atualizações de segurança estendidas), o PC não recebe mais correções de segurança.'
+        }
+        if (-not $textos.Count) { return New-Resultado -Id atualizacoes -Estado certo -Texto 'Nenhuma atualização falhando' -Dados $d }
+        if ($d.Dominio) { $detalhes += 'PC de empresa: as atualizações podem ser controladas pela TI.' }
+        New-Resultado -Id atualizacoes -Estado atencao -Texto ($textos -join '. ') -Detalhe ($detalhes -join "`n") -Dados $d `
+            -Correcao $(if ($repetidas.Count) { 'wureset' })
+    }
+
+    # ---------------- relógio
+    # Data é o cabeçalho Date do servidor, respondido mais ou menos no meio do pedido
+    function Get-DiferencaRelogio([datetime]$Inicio, [datetime]$Fim, [string]$Data) {
+        $servidor = [datetimeoffset]::Parse($Data, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+        $meio = $Inicio.ToUniversalTime().AddTicks([long](($Fim - $Inicio).Ticks / 2))
+        [int][math]::Round(($meio - $servidor).TotalSeconds)
+    }
+
+    Add-Verificacao -Id relogio -Nome 'Relógio' -Icone history_20_regular -Limite 15 -Coletar {
+        $diferenca = try {
+            $pedido = [Net.HttpWebRequest]::Create('http://www.msftconnecttest.com/connecttest.txt')
+            $pedido.Timeout = 5000
+            $pedido.AllowAutoRedirect = $false
+            $pedido.CachePolicy = New-Object Net.Cache.RequestCachePolicy ([Net.Cache.RequestCacheLevel]::NoCacheNoStore)
+            $inicio = [datetime]::UtcNow
+            $resposta = $pedido.GetResponse()
+            $fim = [datetime]::UtcNow
+            try { Get-DiferencaRelogio $inicio $fim $resposta.Headers['Date'] } finally { $resposta.Close() }
+        } catch { $null }
+        @{ DiferencaSegundos = $diferenca; Dominio = Test-PcEmDominio }
+    } -Avaliar {
+        param($d)
+        if ($null -eq $d.DiferencaSegundos) { return New-Resultado -Id relogio -Estado naoverificado -Texto 'Não deu para comparar o relógio (sem resposta da internet)' -Motivo erro }
+        $s = [math]::Abs($d.DiferencaSegundos)
+        if ($s -lt 60) { return New-Resultado -Id relogio -Estado certo -Texto 'Relógio certo' -Dados $d }
+        $quanto = if ($s -ge 7200) { "$([math]::Floor($s / 3600)) horas" } elseif ($s -ge 120) { "$([math]::Floor($s / 60)) minutos" } else { "$s segundos" }
+        $detalhe = "Diferença: $($d.DiferencaSegundos) s em relação à internet."
+        if ($d.Dominio) { $detalhe += "`n$($Global:AvisoTi)" }
+        New-Resultado -Id relogio -Estado $(if ($s -ge 300) { 'urgente' } else { 'atencao' }) -Texto "O relógio do PC está errado em $quanto" -Detalhe $detalhe -Correcao timesync -Dados $d
+    }
+    # ---------------- disco
+    # o módulo de armazenamento, quando carregado, troca o número por texto (0 vira 'Healthy'): pega o valor cru
+    function Get-ValorCim($Objeto, [string]$Nome) { $Objeto.CimInstanceProperties[$Nome].Value }
+
+    Add-Verificacao -Id disco -Nome 'Saúde do disco' -Icone hard_drive_20_regular -Limite 15 -Coletar {
+        @{ Discos = @(foreach ($d in Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_PhysicalDisk) {
+            # os contadores exigem admin e nem todo disco tem: sem eles, os campos ficam vazios
+            $c = try { $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { $null }
+            $saude = Get-ValorCim $d HealthStatus
+            @{
+                Tipo          = switch (Get-ValorCim $d MediaType) { 3 { 'HDD' } 4 { 'SSD' } }
+                Saude         = if (@(0, 1, 2) -contains $saude) { [int]$saude } else { $null }
+                Desgaste      = $c.Wear
+                ErrosLeitura  = $c.ReadErrorsUncorrected
+                ErrosEscrita  = $c.WriteErrorsUncorrected
+                Temperatura   = $c.Temperature
+            }
+        }) }
+    } -Avaliar {
+        param($d)
+        $discos = @($d.Discos | Where-Object { $_ })
+        $ruins = @($discos | Where-Object { ($null -ne $_.Saude -and $_.Saude -ne 0 -and $_.Saude -ne 5) -or $_.ErrosLeitura -gt 0 -or $_.ErrosEscrita -gt 0 })
+        if ($ruins.Count) {
+            $detalhe = ($ruins | ForEach-Object { "$($_.Tipo): saúde $($_.Saude), erros de leitura $($_.ErrosLeitura), de escrita $($_.ErrosEscrita)" }) -join "`n"
+            return New-Resultado -Id disco -Estado urgente -Texto 'O disco está avisando problema: faça backup dos arquivos agora' -Detalhe $detalhe -Dados $d
+        }
+        if (-not @($discos | Where-Object { $null -ne $_.Saude -and $_.Saude -ne 5 }).Count) {
+            return New-Resultado -Id disco -Estado naoverificado -Texto 'Não deu para ler a saúde do disco' -Motivo erro
+        }
+        $gasto = ($discos | ForEach-Object { $_.Desgaste } | Measure-Object -Maximum).Maximum
+        if ($gasto -ge 80) { return New-Resultado -Id disco -Estado atencao -Texto "O SSD já gastou $gasto% da vida útil: planeje a troca" -Dados $d }
+        New-Resultado -Id disco -Estado certo -Texto 'Disco sem avisos de problema' -Dados $d
+    }
+
+    # ---------------- aparelhos
+    $Global:ClassesAparelho = @{
+        Display = 'vídeo'; Net = 'rede'; MEDIA = 'som'; AudioEndpoint = 'som'; USB = 'USB'; Bluetooth = 'Bluetooth'; Camera = 'câmera'; Image = 'câmera ou scanner'
+        Printer = 'impressora'; HIDClass = 'teclado ou mouse'; Keyboard = 'teclado'; Mouse = 'mouse'; DiskDrive = 'disco'; SCSIAdapter = 'disco'; System = 'sistema'
+    }
+
+    Add-Verificacao -Id aparelhos -Nome 'Aparelhos' -Icone developer_board_20_regular -Limite 15 -Coletar {
+        @{ Aparelhos = @(foreach ($a in Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0') {
+            @{ Classe = $a.PNPClass; Codigo = [int]$a.ConfigManagerErrorCode; Nome = $a.Name }
+        }) }
+    } -Avaliar {
+        param($d)
+        # 22 = desativado por alguém; 45 = não está conectado
+        $ruins = @($d.Aparelhos | Where-Object { $_ -and @(0, 22, 45) -notcontains $_.Codigo })
+        if (-not $ruins.Count) { return New-Resultado -Id aparelhos -Estado certo -Texto 'Nenhum aparelho com erro' }
+        $classes = @($ruins | ForEach-Object {
+            if (-not $_.Classe) { 'sem driver' } elseif ($Global:ClassesAparelho[$_.Classe]) { $Global:ClassesAparelho[$_.Classe] } else { $_.Classe }
+        } | Select-Object -Unique)
+        $titulo = if ($ruins.Count -eq 1) { '1 aparelho com problema' } else { "$($ruins.Count) aparelhos com problema" }
+        New-Resultado -Id aparelhos -Estado atencao -Texto "${titulo}: $($classes -join ', ')" -Dados @{ Total = $ruins.Count; Classes = $classes } `
+            -Detalhe (($ruins | ForEach-Object { "$($_.Nome): código $($_.Codigo)" }) -join "`n")
+    }
+
+    # ---------------- proteção
+    # productState da Central de Segurança: o segundo byte diz se está ligado, o último se está em dia
+    function Get-EstadoAntivirus([int]$Estado) { @{ Ativo = ($Estado -band 0xF000) -eq 0x1000; Atualizado = ($Estado -band 0xF0) -eq 0 } }
+
+    Add-Verificacao -Id protecao -Nome 'Proteção' -Icone shield_20_regular -Limite 15 -Coletar {
+        $antivirus = @(try {
+            foreach ($a in Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct) {
+                $e = Get-EstadoAntivirus $a.productState
+                @{ Nome = $a.displayName; Ativo = $e.Ativo; Atualizado = $e.Atualizado }
+            }
+        } catch {})
+        $mp = try { Get-MpComputerStatus -ErrorAction Stop } catch { $null }
+        $firewall = @(try { Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { "$($_.Enabled)" -eq 'True' } } catch {})
+        # firewall de outra empresa desliga o do Windows: ele conta como ligado
+        $outro = @(try { Get-CimInstance -Namespace root\SecurityCenter2 -ClassName FirewallProduct | Where-Object { (Get-EstadoAntivirus $_.productState).Ativo } } catch {})
+        if ($outro.Count) { $firewall += $true }
+        @{
+            Antivirus = $antivirus; Firewall = $firewall
+            DefenderModo = $mp.AMRunningMode; TempoReal = $mp.RealTimeProtectionEnabled; IdadeAssinatura = $mp.AntivirusSignatureAge
+        }
+    } -Avaliar {
+        param($d)
+        $lista = @($d.Antivirus | Where-Object { $_ })
+        $sabe = $lista.Count -or $null -ne $d.TempoReal
+        # o Defender passivo ou sem tempo real não protege, mesmo que apareça como ligado
+        $defender = $null -ne $d.TempoReal -and $d.TempoReal -and "$($d.DefenderModo)" -notmatch 'Passive|EDR'
+        $ativos = @($lista | Where-Object { $_.Ativo -and ($_.Nome -notmatch 'Defender' -or $null -eq $d.TempoReal -or $defender) })
+        if (-not $lista.Count -and $defender) { $ativos = @(@{ Nome = 'Microsoft Defender'; Ativo = $true; Atualizado = $true }) }
+        $fabricantes = @($ativos | ForEach-Object { if ($_.Nome -match 'Defender|Microsoft') { 'Microsoft' } else { ($_.Nome -split '\s+')[0] } } | Sort-Object -Unique)
+        $firewall = @($d.Firewall | Where-Object { $null -ne $_ })
+
+        $graves = @(); $avisos = @()
+        if ($sabe -and -not $ativos.Count) { $graves += 'Nenhum antivírus está protegendo o PC' }
+        if ($firewall.Count -and $firewall -notcontains $true) { $graves += 'O firewall está desligado' }
+        if ($defender -and $d.IdadeAssinatura -gt 7) { $avisos += "O antivírus está há $($d.IdadeAssinatura) dias sem atualizar" }
+        if (@($ativos | Where-Object { $_.Nome -notmatch 'Defender' -and -not $_.Atualizado }).Count) { $avisos += 'O antivírus está desatualizado' }
+        if ($fabricantes.Count -ge 2) { $avisos += 'Dois antivírus ativos ao mesmo tempo deixam o PC lento' }
+
+        $problemas = @($graves) + @($avisos)
+        $detalhe = ($lista | ForEach-Object { "$($_.Nome): $(if ($_.Ativo) { 'ligado' } else { 'desligado' })" }) -join "`n"
+        if ($problemas.Count) {
+            return New-Resultado -Id protecao -Estado $(if ($graves.Count) { 'urgente' } else { 'atencao' }) -Texto ($problemas -join '. ') -Detalhe $detalhe -Correcao abrirseguranca -Dados $d
+        }
+        if (-not $sabe -or -not $firewall.Count) { return New-Resultado -Id protecao -Estado naoverificado -Texto 'Não deu para conferir o antivírus e o firewall' -Motivo erro }
+        New-Resultado -Id protecao -Estado certo -Texto 'Antivírus e firewall ligados' -Detalhe $detalhe -Dados $d
+    }
+
+    # ---------------- programas travando
+    Add-Verificacao -Id travando -Nome 'Programas travando' -Icone warning_20_filled -Limite 15 -Coletar {
+        @{ Falhas = @(foreach ($e in Get-Eventos -Max 500 -Filtro @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = (Get-Date).AddDays(-7) }) {
+            @{ Programa = "$($e.Properties[0].Value)" -replace '^.*[\\/]'; Data = $e.TimeCreated }
+        }) }
+    } -Avaliar {
+        param($d)
+        $repetidos = @($d.Falhas | Where-Object { $_.Programa } | Group-Object { $_.Programa -replace '^.*[\\/]' } |
+            Where-Object { $_.Count -ge 3 } | Sort-Object Count -Descending)
+        if (-not $repetidos.Count) { return New-Resultado -Id travando -Estado certo -Texto 'Nenhum programa travando repetidamente' }
+        $lista = @($repetidos | ForEach-Object { @{ Programa = $_.Name; Vezes = $_.Count } })
+        $texto = "$($lista[0].Programa) travou $($lista[0].Vezes) vezes em 7 dias"
+        if ($lista.Count -gt 1) { $texto += " (e mais $($lista.Count - 1))" }
+        New-Resultado -Id travando -Estado atencao -Texto $texto -Dados @{ Programas = $lista } `
+            -Detalhe (($lista | ForEach-Object { "$($_.Programa): $($_.Vezes) vezes" }) -join "`n")
+    }
+
+    # ---------------- equipamento
+    # programas que abrem com o Windows e não foram desativados (mesmas fontes da tela Programas)
+    function Get-QuantidadeInicializacao {
+        $base = 'Software\Microsoft\Windows\CurrentVersion'
+        $usuario = Get-ChaveUsuario
+        $fontes = @(
+            @("$usuario\$base\Run", "$usuario\$base\Explorer\StartupApproved\Run"),
+            @("HKLM:\$base\Run", "HKLM:\$base\Explorer\StartupApproved\Run"),
+            @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "HKLM:\$base\Explorer\StartupApproved\Run32")
+        )
+        $itens = @(foreach ($f in $fontes) {
+            $k = Get-Item -LiteralPath $f[0] -ErrorAction SilentlyContinue
+            if ($k) { foreach ($n in $k.GetValueNames()) { if ($n) { , @($n, $f[1]) } } }
+        })
+        $pasta = (Get-ItemProperty -LiteralPath "$usuario\$base\Explorer\Shell Folders" -ErrorAction SilentlyContinue).Startup
+        foreach ($f in @(@($pasta, "$usuario\$base\Explorer\StartupApproved\StartupFolder"), @([Environment]::GetFolderPath('CommonStartup'), "HKLM:\$base\Explorer\StartupApproved\StartupFolder"))) {
+            if ($f[0]) { $itens += @(Get-ChildItem -LiteralPath $f[0] -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini' | ForEach-Object { , @($_.Name, $f[1]) }) }
+        }
+        @($itens | Where-Object {
+            $v = (Get-ItemProperty -LiteralPath $_[1] -ErrorAction SilentlyContinue).($_[0])
+            -not ($v -and $v.Length -gt 0 -and ($v[0] -band 1))
+        }).Count
+    }
+
+    Add-Verificacao -Id equipamento -Nome 'Equipamento' -Icone ram_20_regular -Limite 15 -Coletar {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $pentes = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | ForEach-Object {
+            @{ GB = [math]::Round($_.Capacity / 1GB); Velocidade = [int]$_.Speed; Configurada = [int]$_.ConfiguredClockSpeed; Fabricante = "$($_.Manufacturer)".Trim() }
+        })
+        $disco = try {
+            $n = (Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop).DiskNumber
+            switch (Get-ValorCim (Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_PhysicalDisk -Filter "DeviceId='$n'") MediaType) { 3 { 'HDD' } 4 { 'SSD' } }
+        } catch { $null }
+        $bateria = $null
+        if (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue) {
+            try {
+                $cheia = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
+                $nova  = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Select-Object -First 1).DesignedCapacity
+                if ($cheia -and $nova) { $bateria = [math]::Min(100, [int](100 * $cheia / $nova)) }
+            } catch {}
+        }
+        $placas = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Remote|Virtual|Parsec|Mirage|DisplayLink|Meta ' })
+        $placa = $placas | Sort-Object { if ($_.Name -match 'NVIDIA|Radeon|Arc') { 0 } else { 1 } } | Select-Object -First 1
+        $dias = if ($placa.Name -match 'NVIDIA|Radeon|Arc' -and $placa.DriverDate) { [int]((Get-Date) - $placa.DriverDate).TotalDays }
+        $hz = $null; $hzMax = $null
+        $tela = $placas | Where-Object CurrentRefreshRate | Select-Object -First 1
+        if ($tela) {
+            $hz = [int]$tela.CurrentRefreshRate
+            $filtro = "HorizontalResolution=$($tela.CurrentHorizontalResolution) AND VerticalResolution=$($tela.CurrentVerticalResolution)"
+            $hzMax = [math]::Max($hz, [int](Get-CimInstance CIM_VideoControllerResolution -Filter $filtro -ErrorAction SilentlyContinue | Measure-Object RefreshRate -Maximum).Maximum)
+        }
+        @{
+            MemoriaGB = [math]::Round($os.TotalVisibleMemorySize * 1KB / 1GB); Pentes = $pentes; DiscoSistema = $disco; BateriaPct = $bateria
+            DriverVideoDias = $dias; VideoBasico = [bool]($placa.InfFilename -eq 'display.inf' -or $placa.Name -match 'Microsoft Basic')
+            Hz = $hz; HzMax = $hzMax; Inicializacao = Get-QuantidadeInicializacao
+        }
+    } -Avaliar {
+        param($d)
+        # limites do Painel atual; "info" não conta como problema
+        $itens = New-Object Collections.ArrayList
+        function Somar($Id, $Estado, $Texto, $Tela) { [void]$itens.Add(@{ Id = $Id; Estado = $Estado; Texto = $Texto; Tela = $Tela }) }
+        if ($d.DiscoSistema -eq 'HDD') { Somar hd urgente 'O Windows está num HD mecânico: um SSD deixa o PC bem mais rápido' $null }
+        if ($d.MemoriaGB -and $d.MemoriaGB -lt 4) { Somar memoria urgente "Pouca memória: só $($d.MemoriaGB) GB" $null }
+        elseif ($d.MemoriaGB -and $d.MemoriaGB -lt 8) { Somar memoria atencao "Memória no limite: $($d.MemoriaGB) GB" $null }
+        if ($d.VideoBasico) { Somar video urgente 'A placa de vídeo está sem o driver do fabricante' jogos }
+        elseif ($d.DriverVideoDias -gt 365) { Somar driver atencao 'Driver de vídeo com mais de 1 ano' jogos }
+        if ($d.Hz -and $d.HzMax -gt $d.Hz) { Somar monitor atencao "O monitor está em $($d.Hz) Hz, mas aceita $($d.HzMax) Hz" jogos }
+        if ($null -ne $d.BateriaPct -and $d.BateriaPct -lt 60) { Somar bateria atencao "A bateria segura só $($d.BateriaPct)% da carga original" $null }
+        if ($d.Inicializacao -gt 8) { Somar inicializacao atencao "$($d.Inicializacao) programas abrem junto com o Windows" programas }
+        $pentes = @($d.Pentes | Where-Object { $_ })
+        $lentos = @($pentes | Where-Object { $_.Configurada -gt 0 -and $_.Configurada -lt $_.Velocidade })
+        if ($lentos.Count) { Somar velocidade atencao "A memória roda a $($lentos[0].Configurada) MHz, abaixo dos $($lentos[0].Velocidade) MHz do pente" $null }
+        if (@($pentes | ForEach-Object { $_.Velocidade } | Sort-Object -Unique).Count -gt 1 -or @($pentes | ForEach-Object { $_.Fabricante } | Where-Object { $_ -notmatch '^(Unknown|Undefined|0*)$' } | Sort-Object -Unique).Count -gt 1) {
+            Somar pentes info 'Os pentes de memória são diferentes entre si' $null
+        }
+
+        $ordenados = @($itens | Where-Object { $_.Estado -eq 'urgente' }) + @($itens | Where-Object { $_.Estado -eq 'atencao' }) + @($itens | Where-Object { $_.Estado -eq 'info' })
+        $problemas = @($ordenados | Where-Object { $_.Estado -ne 'info' })
+        $estado = if (-not $problemas.Count) { 'certo' } else { $problemas[0].Estado }
+        $texto = if (-not $problemas.Count) { 'Equipamento sem problemas' } else { $problemas[0].Texto }
+        if ($problemas.Count -gt 1) { $texto += " (e mais $($problemas.Count - 1))" }
+        New-Resultado -Id equipamento -Estado $estado -Texto $texto -Detalhe (($ordenados | ForEach-Object { $_.Texto }) -join "`n") -Dados @{ Itens = $ordenados }
+    }
+
+    # ---------------- atalhos por sintoma
+    # ids ainda não registrados (lentidao, temperatura) são ignorados pelo Invoke-Verificacoes
+    function Get-Sintomas {
+        foreach ($s in @(
+            @('seminternet', 'Sem internet', 'globe_20_regular',       @('internet', 'relogio')),
+            @('semsom',      'Sem som',      'speaker_2_20_regular',   @('som', 'aparelhos')),
+            @('naoimprime',  'Não imprime',  'print_20_regular',       @('impressora', 'internet')),
+            @('naoatualiza', 'Não atualiza', 'arrow_sync_20_regular',  @('atualizacoes', 'espaco', 'internet', 'reinicio')),
+            @('lento',       'PC lento',     'top_speed_20_regular',   @('lentidao', 'temperatura', 'disco', 'espaco', 'equipamento', 'reinicio', 'atualizacoes')),
+            @('esquentando', 'Esquentando',  'temperature_20_regular', @('temperatura', 'lentidao'))
+        )) { @{ Id = $s[0]; Nome = $s[1]; Icone = $s[2]; Verificacoes = $s[3] } }
+    }
     # roda dentro da thread de cada verificação
     $Global:DiagTrabalho = {
         param($Motor, $Coletar)
