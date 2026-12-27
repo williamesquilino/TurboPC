@@ -583,6 +583,7 @@ function Register-TelasReais {
     Register-Tela -Id jogos -Nome 'Jogos' -Icone games -Construir { New-VistaDosJogos }
     Register-Tela -Id windows -Nome 'Windows' -Icone window -Construir { New-VistaDoWindows }
     Register-Tela -Id programas -Nome 'Programas' -Icone apps -Construir { New-VistaDosProgramas }
+    Register-Tela -Id historico -Nome 'Histórico' -Icone history -Construir { New-VistaDoHistorico }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo

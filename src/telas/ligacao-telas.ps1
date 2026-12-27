@@ -491,3 +491,47 @@ function Start-EncerramentoReal($Item) {
     }
 }
 
+# ------------------------------------------------------------ Histórico
+
+function Start-LeituraDoHistorico {
+    Start-LeituraDeTela -Chave historico -ComBiblioteca -Corpo { Get-DiasDoHistorico }
+}
+
+function New-VistaDoHistorico {
+    if ($Ligacao.Desfazendo) { New-Andamento 'Histórico' desfazer 'Desfazendo…'; return }
+    $d = $Ligacao.Lido.historico
+    if (-not $d) { Start-LeituraDoHistorico; New-TelaSemDados 'Histórico' historico; return }
+    if ($d.Erro) { New-TelaSemDados 'Histórico' historico $d.Erro; return }
+    New-TelaHistorico -Dados @{
+        Dias = $d.Dias
+        Acoes = @{
+            Desfazer = { param($item) Start-DesfazerReal $item }
+            Relatorio = {
+                if ($Ligacao.Motores.Count) { Save-RelatorioReal }
+                else { Show-Aviso 'Verifique o PC primeiro' 'O relatório mostra o que a verificação encontrou.' }
+            }
+            Restauracao = { & $Ligacao.Abrir "$env:windir\System32\rstrui.exe" }
+        }
+    }
+}
+
+function Start-DesfazerReal($Item) {
+    if (-not (Test-PodeMudar)) { return }
+    $Ligacao.Desfazendo = $true
+    $Ligacao.Passo.desfazer = 'Desfazendo…'
+    Start-Mudanca -Tipo desfazer -P @{ Arquivo = $Item.Arquivo } -Contexto @{ Nome = $Item.Texto } -Corpo {
+        param($P)
+        $null = Undo-TRun -File $P.Arquivo
+        @{ Desfeito = [bool](Get-Content -LiteralPath $P.Arquivo -Raw -Encoding UTF8 | ConvertFrom-Json).Undone }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Desfazendo = $false
+        $Ligacao.Passo.Remove('desfazer')
+        Reset-Leitura historico, chaves, programas
+        Update-TelaAtual historico
+        $texto = if ($erro) { "Não deu para desfazer: $erro" } elseif ($fim.Desfeito) { 'Desfeito. Reinicie o PC para valer tudo.' } else { 'Não foi desfeito: veja os registros.' }
+        Show-Aviso $t.Contexto.Nome $texto
+        if ($Ligacao.Inicializacao) { Start-LeituraInicial }
+    }
+    Show-Tela historico
+}

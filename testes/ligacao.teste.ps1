@@ -66,7 +66,8 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
 
 Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar,limpar,desempenho,jogos,windows,programas' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar,desempenho,jogos,windows,programas,historico' ($Telas.Keys -join ',')
+    foreach ($id in @($Telas.Keys)) { Verdade ($Telas[$id].Construir) }
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -819,3 +820,39 @@ Teste 'encerrar so mexe nos processos da sessao e de fora do Windows' {
     Igual '1001' ($parados -join ',')
 }
 
+# ------------------------------------------------------------ Histórico
+
+$historicoFalso = @'
+function Get-DiasDoHistorico {
+    @{ Dias = @(@{ Nome = 'Hoje'; Itens = @(
+        @{ Icone = 'games_20_regular'; Texto = 'Modo de Jogo'; Hora = '10:00'; Desfaz = $true; Aviso = 'Um ajuste fica como está.'; Arquivo = "$env:TPC2_FEITO.json" }
+        @{ Icone = 'broom_20_regular'; Texto = 'Limpeza'; Hora = '09:00'; Desfaz = $false; Motivo = 'Não há o que desfazer' }) }) }
+}
+function Undo-TRun { param($File) Add-Content $env:TPC2_FEITO "desfez $(Split-Path $File -Leaf)"; Set-Content -LiteralPath $File -Value '{"Undone":"2026-01-01T00:00:00"}' }
+function Get-UndoRuns { }
+'@
+function New-JanelaDeHistorico([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$historicoFalso" -SemAdmin:$SemAdmin
+    Show-Tela 'historico'; Get-Lido historico
+}
+Teste 'historico desfaz com confirmacao e diz o motivo quando nao da' {
+    New-JanelaDeHistorico
+    Assert-Texto 'Hoje', 'Não há o que desfazer'
+    Verdade (-not (Get-PorNome 'Desfazer: Limpeza'))
+    Push-Botao (Get-PorNome 'Desfazer: Modo de Jogo')
+    Verdade (((Get-Textos $UI.Camada) -join ' ') -like '*Um ajuste fica como está.*')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Desfazer' $UI.Camada); Wait-Trabalho
+    Verdade ((Get-Feito) -like 'desfez *')
+    Verdade ((Get-Textos $UI.Camada) -contains 'Desfeito. Reinicie o PC para valer tudo.')
+    Remove-Item "$env:TPC2_FEITO.json" -ErrorAction SilentlyContinue
+}
+Teste 'sem administrador nao desfaz; restauracao abre a do Windows; relatorio pede verificacao' {
+    New-JanelaDeHistorico -SemAdmin
+    Push-Botao (Get-PorNome 'Desfazer: Modo de Jogo'); Push-Botao (Get-PorNome 'Desfazer' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+    Close-Confirmacao
+    Push-Botao (Get-PorNome 'Restauração'); Verdade ($abertos[0] -like '*rstrui.exe')
+    Push-Botao (Get-PorNome 'Relatório'); Verdade ((Get-Textos $UI.Camada) -contains 'Verifique o PC primeiro')
+}
