@@ -120,16 +120,7 @@ function New-DadosDeExemplo {
                 @{ Id = 'naoimprime'; Nome = 'Não imprime'; Icone = 'print_20_regular' }
                 @{ Id = 'naoatualiza'; Nome = 'Não atualiza'; Icone = 'arrow_sync_20_regular' }
                 @{ Id = 'lento'; Nome = 'PC lento'; Icone = 'top_speed_20_regular' })
-            Ferramentas = @(
-            (New-ItemExemplo optimizedisk 'Otimizar disco' hard_drive_20_regular 'Detecta sozinho: faz TRIM se for SSD e desfragmenta se for HD mecânico.' 'Em HD antigo a desfragmentação pode levar mais de uma hora.' -Botao Executar)
-            (New-ItemExemplo sfc 'Arquivos do sistema' shield_20_regular 'Procura e corrige arquivos do Windows corrompidos. Bom para PC com erros estranhos ou tela azul.' 'Leva de 10 a 30 minutos.' -Botao Executar)
-            (New-ItemExemplo dism 'Imagem do Windows' wrench_20_regular 'Conserta a base que o SFC usa. Rode antes do SFC quando o SFC não conseguir corrigir.' 'Precisa de internet e pode levar de 15 a 40 minutos.' -Botao Executar)
-            (New-ItemExemplo chkdsk 'Erros no disco' document_search_20_regular 'Analisa o sistema de arquivos do C: sem precisar reiniciar (chkdsk /scan).' -Botao Executar)
-            (New-ItemExemplo netreset 'Resetar a rede' globe_20_regular 'Para quando a internet "está conectada" mas nada abre.' 'Precisa reiniciar. Configurações de IP fixo e VPN podem precisar ser refeitas.' -Botao Executar)
-            (New-ItemExemplo wureset 'Windows Update' arrow_sync_20_regular 'Para quando as atualizações ficam travadas em 0% ou falham sempre. Recria as pastas SoftwareDistribution e catroot2 (as antigas ficam com ".old").' 'O próximo Windows Update demora mais, porque ele reconstrói o histórico.' -Botao Executar)
-            (New-ItemExemplo printqueue 'Fila de impressão' print_20_regular 'Para quando um documento trava a fila e nada mais imprime. Reinicia o Spooler e limpa os trabalhos presos.' 'Cancela todas as impressões que estão na fila.' -Botao Executar)
-            (New-ItemExemplo timesync 'Relógio' clock_20_regular 'Sincroniza a hora com a internet ou com o servidor da empresa. Hora errada causa erro de certificado em sites e sistemas.' -Botao Executar)
-            (New-ItemExemplo iconcache 'Ícones' image_20_regular 'Corrige ícones em branco, trocados ou que não atualizam na área de trabalho e no Explorador.' 'Vale depois de reiniciar.' -Botao Executar))
+            Ferramentas = @(Get-FerramentasDeReparo)
             Acoes = @{ Verificar = $verificar; Corrigir = $corrigir; TentarDeNovo = $verificar; Proximo = $nada; ReparoCompleto = $nada; Executar = $executar
                        Sintoma = { param($s) Start-VerificacaoDeExemplo @(@($s.Icone, $s.Nome), @('wrench_20_regular', 'Verificando a causa')) } }
         }

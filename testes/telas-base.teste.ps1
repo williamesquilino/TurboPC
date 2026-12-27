@@ -191,9 +191,9 @@ function Get-TarefasDaBiblioteca {
     }
 }
 
-Teste 'as 59 tarefas aparecem, cada uma em uma tela so, com descricao e aviso na dica' {
+Teste 'as 60 tarefas aparecem, cada uma em uma tela so, com descricao e aviso na dica' {
     $biblioteca = @(Get-TarefasDaBiblioteca)
-    Igual 59 $biblioteca.Count
+    Igual 60 $biblioteca.Count
     Register-TelasExemplo; $null = New-Janela -SemMovimento
     $vistas = @(foreach ($id in @($Telas.Keys)) {
         Show-Tela $id

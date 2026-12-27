@@ -172,6 +172,7 @@ function New-Linha {
         [void]$g.Children.Add($i)
     }
     $t = New-Texto $Texto
+    $t.TextWrapping = 'Wrap'
     if ($Dica) { $t.ToolTip = New-Dica $Dica; $t.HorizontalAlignment = 'Left' }
     $meio = $t
     if ($Detalhe) {
@@ -512,7 +513,7 @@ function New-LinhaTarefa($Item, $Dados) {
 
 function Show-Confirmacao {
     param([Parameter(Mandatory)][string]$Titulo, [Parameter(Mandatory)][string]$Texto, [Parameter(Mandatory)][string]$Acao,
-          [Parameter(Mandatory)][scriptblock]$AoConfirmar, $Argumento, $Origem = [Windows.Input.Keyboard]::FocusedElement)
+          [Parameter(Mandatory)][scriptblock]$AoConfirmar, $Argumento, $Origem = [Windows.Input.Keyboard]::FocusedElement, [switch]$SoAviso)
     $fundo = New-Object Windows.Controls.Border
     $fundo.Background = [Windows.Media.BrushConverter]::new().ConvertFromString('#66000000')
     $caixa = New-Object Windows.Controls.Border
@@ -538,7 +539,8 @@ function Show-Confirmacao {
         Close-Confirmacao
         & $c.AoConfirmar $c.Argumento
     })
-    [void]$botoes.Children.Add($cancelar); [void]$botoes.Children.Add($ok)
+    if (-not $SoAviso) { [void]$botoes.Children.Add($cancelar) } else { $cancelar = $ok; $ok.Margin = '0' }
+    [void]$botoes.Children.Add($ok)
     foreach ($e in $t, $corpo, $botoes) { [void]$pilha.Children.Add($e) }
     $caixa.Child = $pilha
     $UI.Camada.Children.Clear()
@@ -550,6 +552,10 @@ function Show-Confirmacao {
     Start-Surgir $caixa 200
     # o foco começa no botão que não muda nada
     $cancelar.add_Loaded({ [void]$this.Focus() })
+}
+
+function Show-Aviso([string]$Titulo, [string]$Texto) {
+    Show-Confirmacao -Titulo $Titulo -Texto $Texto -Acao 'Entendi' -AoConfirmar { } -SoAviso
 }
 
 function Close-Confirmacao {
@@ -683,16 +689,21 @@ function Set-BlocoResultado($Bloco, $R, $Dados) {
     elseif ($R.Estado -eq 'atencao') { $cor = 'Alerta' }
 
     if ($R.Feito) {
+        # o motor manda a frase do que aconteceu; o próximo passo vira botão quando é uma ação curta
+        $disse = "$($R.Feito.Texto)"
+        $junta = { param($a, $b) if ($b) { "$($a.TrimEnd('.')). $b" } else { $a } }
         switch ($R.Feito.Resultado) {
-            'resolvido' { $icone = 'checkmark_circle_20_filled'; $cor = 'Certo'; $detalhe = 'Resolvido' }
+            'resolvido' { $icone = 'checkmark_circle_20_filled'; $cor = 'Certo'; $detalhe = if ($disse) { $disse } else { 'Resolvido' } }
+            'aberto' { $icone = 'info_20_regular'; $cor = 'Texto2'; $detalhe = 'Aberto no Windows' }
+            'semadmin' { $icone = 'shield_20_regular'; $cor = 'Alerta'; $detalhe = 'Precisa abrir o TurboPC como administrador' }
             'naoresolveu' {
                 $icone = 'warning_20_filled'; if ($cor -eq 'Texto') { $cor = 'Alerta' }
-                $detalhe = "Não resolveu. $($R.Feito.Proximo)".Trim()
+                $detalhe = if ($disse) { & $junta $disse $R.Feito.Proximo } else { "Não resolveu. $($R.Feito.Proximo)".Trim() }
                 $botao = New-BotaoDoResultado 'Tentar de novo' $R $Dados $Bloco
                 $botao.add_Click({ Start-Correcao $this })
             }
             'reiniciar' {
-                $icone = 'arrow_clockwise_20_regular'; $cor = 'Alerta'; $detalhe = 'Falta reiniciar'
+                $icone = 'arrow_clockwise_20_regular'; $cor = 'Alerta'; $detalhe = if ($disse) { $disse } else { 'Falta reiniciar' }
                 $botao = New-BotaoDoResultado 'Reiniciar' $R $Dados $Bloco
                 $botao.add_Click({
                     Show-Confirmacao -Titulo 'Reiniciar agora?' -Texto 'O PC reinicia. Salve o que estiver aberto.' -Acao 'Reiniciar' -Origem $this -Argumento $this.Tag -AoConfirmar {
@@ -701,8 +712,9 @@ function Set-BlocoResultado($Bloco, $R, $Dados) {
                 })
             }
             'faltatestar' {
-                $icone = 'info_20_regular'; $cor = 'Texto2'; $detalhe = 'Aplicado, falta testar'
-                if ($R.Feito.Proximo) {
+                $icone = 'info_20_regular'; $cor = 'Texto2'; $detalhe = if ($disse) { $disse } else { 'Aplicado, falta testar' }
+                if ($R.Feito.Proximo -and $R.Feito.Proximo -notin 'Procurar atualizações', 'Verifique de novo') { $detalhe = & $junta $detalhe $R.Feito.Proximo }
+                elseif ($R.Feito.Proximo) {
                     $botao = New-BotaoDoResultado $R.Feito.Proximo $R $Dados $Bloco
                     $botao.add_Click({ $c = $this.Tag; Invoke-Acao $c.Dados 'Proximo' $c.Resultado })
                 }

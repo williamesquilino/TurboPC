@@ -1,0 +1,345 @@
+﻿# Início e Reparar ligados ao motor, com o motor injetado: o motor é o de verdade, só as pontas
+# (verificações, tarefas e leituras do PC) são de mentira. Nada lê nem muda o Windows.
+$raizTelas = Join-Path (Split-Path $PSScriptRoot) 'src\telas'
+foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao') {
+    $f = Join-Path $raizTelas "$p.ps1"; if (Test-Path $f) { . $f }
+}
+$EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
+
+function Get-Arvore($Elemento) {
+    $Elemento
+    foreach ($f in [Windows.LogicalTreeHelper]::GetChildren($Elemento)) { if ($f -is [Windows.DependencyObject]) { Get-Arvore $f } }
+}
+function Get-Textos($Onde = $UI.Conteudo.Content) { @(Get-Arvore $Onde | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object Text) }
+function Get-PorNome([string]$Nome, $Onde = $UI.Conteudo.Content) {
+    Get-Arvore $Onde | Where-Object { $_ -is [Windows.Controls.Primitives.ButtonBase] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq $Nome } | Select-Object -First 1
+}
+function Push-Botao($b) { if (-not $b) { throw 'botão não encontrado' }; $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+function Assert-Texto([string[]]$Esperados) {
+    $t = Get-Textos
+    foreach ($e in $Esperados) { if ($t -notcontains $e) { throw "faltou '$e' em: $($t -join ' | ')" } }
+}
+
+# roda a fila de mensagens da janela até a condição valer
+function Wait-Ate([scriptblock]$Condicao, [int]$Segundos = 20) {
+    $fim = (Get-Date).AddSeconds($Segundos)
+    while (-not (& $Condicao)) {
+        if ((Get-Date) -gt $fim) { throw "tempo esgotado esperando: $Condicao" }
+        $quadro = New-Object Windows.Threading.DispatcherFrame
+        Start-Depois 30 { param($q) $q.Continue = $false } $quadro
+        [Windows.Threading.Dispatcher]::PushFrame($quadro)
+    }
+}
+function Wait-Trabalho { Wait-Ate { -not (Test-Ocupado) } }
+
+# motor de verdade mais as trocas de cada teste
+$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+$semVerificacoes = '$Global:Verificacoes.Clear()'
+function New-VerificacaoFalsa([string]$Id, [string]$Nome, [string]$Corpo, [int]$Limite = 10, [string]$Extra = '') {
+    "Add-Verificacao -Id $Id -Nome '$Nome' -Icone info_20_regular -Limite $Limite $Extra -Coletar { @{ n = 1 } } -Avaliar { param(`$d) $Corpo }"
+}
+$quatroEstados = @(
+    $semVerificacoes
+    New-VerificacaoFalsa internet 'Internet' "New-Resultado -Id internet -Estado certo -Texto 'Internet funcionando'"
+    New-VerificacaoFalsa som 'Som' "New-Resultado -Id som -Estado atencao -Texto 'Som parado' -Correcao iniciarsom"
+    New-VerificacaoFalsa disco 'Disco' "throw 'quebrou'"
+    New-VerificacaoFalsa equipamento 'Equipamento' "New-Resultado -Id equipamento -Estado naoaplica -Texto 'Sem bateria'"
+) -join "`r`n"
+$tudoCerto = @(
+    $semVerificacoes
+    New-VerificacaoFalsa internet 'Internet' "New-Resultado -Id internet -Estado certo -Texto 'Internet funcionando'"
+    New-VerificacaoFalsa relogio 'Relógio' "New-Resultado -Id relogio -Estado certo -Texto 'Relógio certo'"
+) -join "`r`n"
+
+# Monta a janela ligada ao motor falso, sem mostrar nada na tela
+function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = '', [switch]$SemAdmin) {
+    Initialize-Ligacao -Motor "$motorReal`r`n$Trocas" -Biblioteca $Biblioteca -Admin (-not $SemAdmin)
+    $script:abertos = New-Object Collections.ArrayList
+    $Ligacao.Abrir = { param($o) [void]$script:abertos.Add($o) }
+    Register-TelasReais
+    New-Janela -SemMovimento
+}
+
+Teste 'sem -Exemplo so existem Inicio e Reparar, sem nada inventado' {
+    $null = New-JanelaLigada
+    Igual 'inicio,reparar' ($Telas.Keys -join ',')
+    $t = Get-Textos
+    Verdade ($t -contains 'Ainda não verificado')
+    foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
+    Igual 'Collapsed' $UI.Ponto.Visibility
+}
+Teste 'medidor nao medido mostra traco, nunca zero' {
+    $null = New-JanelaLigada
+    Igual 4 @(Get-Textos | Where-Object { $_ -eq '–' }).Count
+    Set-Medidas @{ Processador = @{ Valor = 0; Legenda = 'Processador de teste' }; Video = @{ Valor = $null; Legenda = 'Placa de teste' } }
+    $t = Get-Textos
+    Verdade ($t -contains '0%'); Verdade ($t -contains 'Processador de teste'); Verdade ($t -contains 'Placa de teste')
+    Igual 3 @($t | Where-Object { $_ -eq '–' }).Count
+}
+Teste 'leitura inicial traz programas e recentes de verdade, sem chave que finja desligar' {
+    $falsa = @'
+function Get-StartupEntries { [pscustomobject]@{ Name = 'Programa B'; Enabled = $false }; [pscustomobject]@{ Name = 'Programa A'; Enabled = $true } }
+function Get-UndoRuns { [pscustomobject]@{ Label = 'Correção: Acertar o relógio'; Date = (Get-Date).ToString('s') } }
+'@
+    $null = New-JanelaLigada -Biblioteca $falsa
+    Start-LeituraInicial
+    Wait-Ate { $null -ne $Ligacao.Inicializacao }
+    Assert-Texto 'Programa A', 'Programa B', 'Ligado', 'Desligado', 'Correção: Acertar o relógio', 'Hoje'
+    Verdade (-not (Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.Primitives.ToggleButton] }))
+}
+Teste 'leitura que falha nao deixa Lendo para sempre nem inventa lista vazia' {
+    $null = New-JanelaLigada -Biblioteca "function Get-StartupEntries { throw 'x' }; function Get-UndoRuns { throw 'x' }"
+    Start-LeituraInicial
+    Wait-Ate { $null -ne $Ligacao.Inicializacao }
+    Verdade (@(Get-Textos | Where-Object { $_ -eq 'Não deu para ler' }).Count -ge 2)
+}
+Teste 'verificar mostra os resultados reais em Reparar e Inicio' {
+    $null = New-JanelaLigada $quatroEstados
+    Push-Botao (Get-PorNome 'Verificar')
+    Wait-Trabalho
+    Igual 'reparar' $App.Tela
+    Assert-Texto 'Encontrado', 'Som parado', 'Não verificado', 'Disco', 'Sem problema', 'Internet'
+    Verdade ((Get-Textos) -notcontains 'Tudo certo'); Verdade ((Get-Textos) -notcontains 'Sem bateria')
+    Igual 'Visible' $UI.Ponto.Visibility
+    Show-Tela 'inicio'; Assert-Texto 'Som parado'
+}
+Teste 'tudo certo quando tudo foi verificado' {
+    $null = New-JanelaLigada
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Tudo certo'; Igual 'Collapsed' $UI.Ponto.Visibility
+    Show-Tela 'inicio'; Assert-Texto 'Tudo certo'
+}
+Teste 'durante a verificacao a tela mostra o passo, responde e deixa cancelar' {
+    $lenta = @(
+        $semVerificacoes
+        New-VerificacaoFalsa internet 'Internet' "New-Resultado -Id internet -Estado certo -Texto 'ok'"
+        "Add-Verificacao -Id som -Nome 'Som' -Icone info_20_regular -Limite 30 -Coletar { Start-Sleep 20; @{} } -Avaliar { New-Resultado -Id som -Estado certo -Texto 'ok' }"
+    ) -join "`r`n"
+    $null = New-JanelaLigada $lenta
+    $relogio = [Diagnostics.Stopwatch]::StartNew()
+    Start-VerificacaoReal
+    Verdade ($relogio.Elapsed.TotalSeconds -lt 2)
+    Wait-Ate { $Ligacao.Trabalho.Feitos.ContainsKey('internet') }
+    Verdade (@(Get-Textos | Where-Object { $_ -like 'Verificando Som*' }).Count)
+    Push-Botao (Get-PorNome 'Cancelar')
+    Wait-Trabalho
+    Verdade ($relogio.Elapsed.TotalSeconds -lt 15)
+    Assert-Texto 'Não verificado', 'Som', 'Cancelado', 'Sem problema', 'Internet'
+}
+Teste 'motor que quebra nao deixa a tela presa' {
+    $null = New-JanelaLigada "throw 'motor quebrado'"
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Não deu para verificar'
+}
+Teste 'sintoma roda so os seus itens e, sem problema, diz que nao achou a causa' {
+    $trocas = @($tudoCerto; New-VerificacaoFalsa som 'Som' "New-Resultado -Id som -Estado atencao -Texto 'Som parado'") -join "`r`n"
+    $null = New-JanelaLigada $trocas
+    Show-Tela 'reparar'
+    Push-Botao (Get-PorNome 'Sem internet'); Wait-Trabalho
+    Assert-Texto 'Não achamos a causa', 'Internet', 'Relógio'
+    Verdade ((Get-Textos) -notcontains 'Som parado'); Verdade ((Get-Textos) -notcontains 'Tudo certo')
+    Verdade (Get-PorNome 'Reparo completo')
+}
+
+# ------------------------------------------------------------ correções
+
+# cada correção com a sua verificação: o estado "consertado" fica num arquivo que a tarefa falsa cria
+$marca = Join-Path $env:TEMP "tpc2-teste-$PID.marca"
+function New-TrocasDeCorrecao([string]$Id, [string]$Correcao, [string]$Depois = 'certo', [string]$Ok = '$true') {
+    @"
+`$Global:Verificacoes.Clear()
+Add-Verificacao -Id $Id -Nome '$Id' -Icone info_20_regular -Limite 10 -Coletar { @{ feito = Test-Path '$marca' } } -Avaliar {
+    param(`$d)
+    if (`$d.feito) { New-Resultado -Id $Id -Estado $Depois -Texto 'Depois do reparo' }
+    else { New-Resultado -Id $Id -Estado atencao -Texto 'Com problema' -Correcao $Correcao }
+}
+function Invoke-TTasks { param([string[]]`$Ids, [string]`$Label, [switch]`$PassThru, [switch]`$Historico)
+    Set-Content '$marca' (`$Ids -join ',')
+    [pscustomobject]@{ Id = `$Ids[0]; Ok = $Ok; Mensagem = 'mensagem da tarefa'; Situacao = `$null } }
+"@
+}
+function Test-Correcao([string]$Trocas, [string]$Botao = 'Corrigir: Com problema', [switch]$SemAdmin) {
+    Remove-Item $marca -ErrorAction SilentlyContinue
+    $null = New-JanelaLigada $Trocas -SemAdmin:$SemAdmin
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome $Botao)
+}
+
+Teste 'corrigir so diz Resolvido quando o novo teste comprova' {
+    Test-Correcao (New-TrocasDeCorrecao som iniciarsom)
+    Wait-Trabalho
+    Igual 'audiostart' (Get-Content $marca)
+    Igual 'resolvido' $Ligacao.Resultados.som.Feito.Resultado
+    Wait-Ate { $Ligacao.Resultados.som.Recolhido }
+    Igual 'Collapsed' $UI.Ponto.Visibility
+}
+Teste 'problema que continua nao vira Resolvido' {
+    Test-Correcao (New-TrocasDeCorrecao som iniciarsom -Depois atencao)
+    Wait-Trabalho
+    Assert-Texto 'Não resolveu: Depois do reparo. Reinicie o computador e confira a saída de som escolhida'
+    Verdade ((Get-Textos) -notcontains 'Resolvido')
+}
+Teste 'tarefa que falha mostra o motivo' {
+    Test-Correcao (New-TrocasDeCorrecao som iniciarsom -Ok '$false')
+    Wait-Trabalho
+    Assert-Texto 'Não resolveu: mensagem da tarefa. Reinicie o computador e confira a saída de som escolhida'
+}
+Teste 'correcao com aviso so roda depois de confirmar' {
+    Test-Correcao (New-TrocasDeCorrecao impressora printqueue)
+    Assert-Texto 'Com problema'
+    Verdade ((Get-Textos $UI.Camada) -contains 'Cancela todas as impressões que estão na fila.')
+    Verdade (-not (Test-Ocupado)); Verdade (-not (Test-Path $marca))
+    Push-Botao (Get-PorNome 'Cancelar' $UI.Camada)
+    Verdade (-not (Test-Path $marca))
+    Push-Botao (Get-PorNome 'Corrigir: Com problema')
+    Push-Botao (Get-PorNome 'Corrigir' $UI.Camada)
+    Wait-Trabalho
+    Igual 'printqueue' (Get-Content $marca)
+}
+Teste 'falta reiniciar, e reiniciar so com confirmacao' {
+    Test-Correcao (New-TrocasDeCorrecao internet netreset)
+    Push-Botao (Get-PorNome 'Corrigir' $UI.Camada); Wait-Trabalho
+    Assert-Texto 'Aplicado. Falta reiniciar o computador'
+    Push-Botao (Get-PorNome 'Reiniciar: Com problema'); Igual 0 $abertos.Count
+    Push-Botao (Get-PorNome 'Reiniciar' $UI.Camada); Igual 'reiniciar' ($abertos -join ',')
+}
+Teste 'falta testar oferece procurar atualizacoes' {
+    Test-Correcao (New-TrocasDeCorrecao atualizacoes wureset)
+    Push-Botao (Get-PorNome 'Corrigir' $UI.Camada); Wait-Trabalho
+    Assert-Texto 'Aplicado, falta testar'
+    Push-Botao (Get-PorNome 'Procurar atualizações: Com problema'); Igual 'atualizacoes' ($abertos -join ',')
+}
+Teste 'correcao de abrir so abre, sem rodar tarefa' {
+    Test-Correcao (New-TrocasDeCorrecao protecao abrirseguranca) -Botao 'Abrir: Com problema'
+    Wait-Trabalho
+    Igual 'abrirseguranca' ($abertos -join ','); Verdade (-not (Test-Path $marca))
+    Assert-Texto 'Aberto no Windows'
+}
+Teste 'sem administrador nenhum reparo roda, e a tela diz por que' {
+    Test-Correcao (New-TrocasDeCorrecao som iniciarsom) -SemAdmin
+    Verdade (-not (Test-Ocupado)); Verdade (-not (Test-Path $marca))
+    Assert-Texto 'Precisa abrir o TurboPC como administrador'
+}
+Teste 'ferramenta de reparo roda a tarefa escolhida e mostra o que aconteceu' {
+    Remove-Item $marca -ErrorAction SilentlyContinue
+    $null = New-JanelaLigada (New-TrocasDeCorrecao som iniciarsom)
+    Show-Tela 'reparar'
+    Push-Botao (Get-PorNome 'Executar: Serviço de som'); Wait-Trabalho
+    Igual 'audiostart' (Get-Content $marca)
+    Verdade ((Get-Textos $UI.Camada) -contains 'mensagem da tarefa')
+}
+Remove-Item $marca -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------ PC lento
+
+function New-TrocasDeLentidao([string]$Avaliar) {
+    @($tudoCerto; New-VerificacaoFalsa lentidao 'Por que está lento' $Avaliar -Extra '-SobDemanda') -join "`r`n"
+}
+Teste 'PC lento mostra causa, provas e o que fazer' {
+    $trocas = New-TrocasDeLentidao @'
+New-Resultado -Id lentidao -Estado atencao -Texto 'Falta memória' -Dados @{ SemCausa = $false; Causas = @(@{ Id = 'memoria'; Confianca = 'provavel'; Texto = 'Falta memória'; Provas = @('só 200 MB livres'); Sugestoes = @('Feche o que não estiver usando'); Correcao = $null }) }
+'@
+    $null = New-JanelaLigada $trocas
+    Show-Tela 'reparar'; Push-Botao (Get-PorNome 'PC lento'); Wait-Trabalho
+    Assert-Texto 'Por que está lento', 'Falta memória', 'Provável', 'só 200 MB livres', 'Feche o que não estiver usando'
+    Verdade ((Get-Textos) -notcontains 'Tudo certo')
+}
+Teste 'PC lento sem causa manda medir de novo quando estiver lento' {
+    $trocas = New-TrocasDeLentidao "New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Dados @{ SemCausa = `$true; Causas = @() }"
+    $null = New-JanelaLigada $trocas
+    Start-VerificacaoReal -Ids lentidao, internet -Sintoma; Wait-Trabalho
+    Assert-Texto 'Não achamos a causa', 'Se o PC não estava lento agora, meça de novo na hora em que ele estiver'
+    Verdade ((Get-Textos) -notcontains 'Tudo certo')
+    Verdade (Get-PorNome 'Medir de novo')
+}
+
+# ------------------------------------------------------------ reparo completo e relatório
+
+$etapasFalsas = @"
+$tudoCerto
+function Get-EtapasPadrao {
+    @{
+        saude  = { New-Resultado -Id disco -Estado certo -Texto 'Disco bom' }
+        ponto  = { @{ Ok = `$true } }
+        chkdsk = { Start-Sleep -Milliseconds 1500; @{ Ok = `$true } }
+        dism   = { @{ Ok = `$true; Situacao = 'intacto'; Mensagem = 'Imagem íntegra' } }
+        sfc    = { @{ Ok = `$true; Situacao = 'intacto'; Mensagem = 'Arquivos íntegros' } }
+    }
+}
+"@
+$cincoEtapas = 'Saúde do disco', 'Ponto de restauração', 'Verificação do disco (chkdsk)', 'Imagem do Windows (DISM)', 'Arquivos do sistema (SFC)'
+
+Teste 'reparo completo avisa a duracao antes e mostra as cinco etapas' {
+    $null = New-JanelaLigada $etapasFalsas
+    Show-Tela 'reparar'; Push-Botao (Get-PorNome 'Ferramentas'); Push-Botao (Get-PorNome 'Começar: Reparo completo')
+    Verdade (-not (Test-Ocupado))
+    Verdade (@(Get-Textos $UI.Camada | Where-Object { $_ -like '*mais de 1 hora*' }).Count)
+    Push-Botao (Get-PorNome 'Começar' $UI.Camada)
+    Assert-Texto $cincoEtapas
+    Wait-Trabalho
+    if (-not $Ligacao.Reparo) { throw "sem resultado: $($Ligacao.Erro) | $($Ligacao.Trabalho.Tipo) | $(Get-Textos)" }
+    Igual 'nadaerrado' $Ligacao.Reparo.Resultado
+    Assert-Texto ($cincoEtapas + 'Nada errado', 'Arquivos íntegros')
+}
+Teste 'reparo completo para entre etapas, sem cortar a do meio' {
+    $null = New-JanelaLigada $etapasFalsas
+    Start-ReparoReal
+    Wait-Ate { $Ligacao.Trabalho.Feitos.ContainsKey('ponto') }
+    Push-Botao (Get-PorNome 'Parar depois desta etapa')
+    Wait-Trabalho
+    Igual 'interrompido' $Ligacao.Reparo.Resultado
+    Igual 'feito' ($Ligacao.Reparo.Etapas | Where-Object { $_.Id -eq 'chkdsk' }).Estado
+    Igual 'pulado' ($Ligacao.Reparo.Etapas | Where-Object { $_.Id -eq 'sfc' }).Estado
+    Assert-Texto 'Interrompido', 'Pulado'
+}
+Teste 'sem administrador o reparo completo nao comeca' {
+    $null = New-JanelaLigada $etapasFalsas -SemAdmin
+    Confirm-ReparoReal
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+    Verdade (-not (Test-Ocupado))
+}
+Teste 'salvar relatorio grava o que foi verificado e abre o arquivo' {
+    $pasta = Join-Path $env:TEMP "tpc2-relatorio-$PID"
+    $null = New-JanelaLigada $quatroEstados
+    Show-Tela 'reparar'; Verdade (-not (Get-PorNome 'Salvar relatório'))
+    $Ligacao.PastaRelatorio = $pasta
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Salvar relatório'); Wait-Trabalho
+    try {
+        $arquivo = @(Get-ChildItem $pasta -Filter *.html)
+        Igual 1 $arquivo.Count
+        Verdade ([IO.File]::ReadAllText($arquivo[0].FullName).Contains('Som parado'))
+        Igual $arquivo[0].FullName ($abertos -join ',')
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'verificar no meio de um reparo entra uma vez so na fila e avisa' {
+    Remove-Item $marca -ErrorAction SilentlyContinue
+    $lento = (New-TrocasDeCorrecao som iniciarsom) -replace 'function Invoke-TTasks \{ (param\([^)]*\))', 'function Invoke-TTasks { $1 Start-Sleep 2'
+    $null = New-JanelaLigada $lento
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Corrigir: Com problema')
+    Start-VerificacaoReal; Start-VerificacaoReal
+    Igual 1 $Ligacao.Fila.Count
+    Verdade ((Get-Textos $UI.Camada) -contains 'Começa quando o reparo atual terminar.')
+    Wait-Trabalho
+    Remove-Item $marca -ErrorAction SilentlyContinue
+}
+Teste 'a biblioteca de verdade e o motor carregam juntos na thread' {
+    $inicializacao = [IO.File]::ReadAllText((Join-Path (Split-Path $raizTelas) 'interface\inicializacao.ps1'))
+    Initialize-Ligacao -Motor $motorReal -Biblioteca ". {$($TaskLibrary.ToString())}`r`n$inicializacao" -Admin $false
+    $caixa = @{}
+    # só pergunta se as funções existem: nada é executado
+    $null = Start-Trabalho -Tipo leitura -ComBiblioteca -Corpo {
+        @{ Faltam = @('Invoke-TTasks', 'Invoke-Correcao', 'Get-EtapasPadrao', 'New-TRestorePoint', 'Get-StartupEntries', 'Get-UndoRuns' | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }) -join ','
+           Tarefas = @($TTasks).Count }
+    } -Contexto $caixa -AoFim { param($t, $fim, $erro) $t.Contexto.Fim = $fim; $t.Contexto.Erro = $erro }
+    Wait-Trabalho
+    Igual $null $caixa.Erro
+    Igual '' $caixa.Fim.Faltam
+    Igual 60 $caixa.Fim.Tarefas
+}
+Teste 'toda verificacao e todo sintoma tem icone' {
+    . $DiagLibrary   # lista limpa: os testes do motor registram verificações de mentira
+    foreach ($v in $Global:Verificacoes) { Verdade ((Get-IconeDaVerificacao $v.Id) -ne 'info_20_regular'); Verdade $Icones.ContainsKey((Get-IconeDaVerificacao $v.Id)) }
+    foreach ($s in Get-Sintomas) { Verdade $Icones.ContainsKey($s.Icone) }
+}
