@@ -1,4 +1,17 @@
 ﻿# [parte] Lentidão: relaciona os sinais medidos e aponta causas, com os números que as sustentam
+    # quem a pessoa abre para usar: pesar é o esperado, não é defeito
+    $Global:ProgramasDeUso = 'chrome', 'msedge', 'msedgewebview2', 'firefox', 'opera', 'brave', 'vivaldi',
+        'Adobe Premiere Pro', 'AfterFX', 'Photoshop', 'Resolve', 'ffmpeg', 'HandBrake', 'obs64', 'kdenlive', 'CapCut', 'blender',
+        'devenv', 'Code', 'MSBuild', 'VBCSCompiler', 'cl', 'link', 'dotnet', 'node', 'python', 'java', 'javac', 'gradle', 'cargo', 'rustc', 'gcc', 'cc1plus'
+    function Test-UsoDeProposito($Processo) { [bool]($Processo.Janela -or $Global:ProgramasDeUso -contains $Processo.Nome) }
+    # processo que a análise não pode chamar de defeito nem de outra coisa: só o que se manteve pesado
+    function Get-Pesados([object[]]$Processos) {
+        @($Processos | Where-Object { $_ -and $_.Sustentado -ge 20 } | Sort-Object { $_.Sustentado } -Descending)
+    }
+    function Test-Indesejado($Processo, [bool]$EmJogo) {
+        [bool]($Processo.Origem -and $Processo.Assinado -eq $false -and $Processo.Sustentado -ge 20 -and -not ($EmJogo -and $Processo.Janela))
+    }
+
     # Função pura: recebe a medição e não consulta o Windows. Campo não medido ($null) nunca vira causa.
     function Get-CausasLentidao {
         param([Parameter(Mandatory)][hashtable]$Medicao)
@@ -21,6 +34,45 @@
             if ($m.Eventos.Disco -gt 0) { $provas += "$($m.Eventos.Disco) erro(s) de disco no registro em 7 dias" }
             Somar disco $confianca 'O disco está demorando a responder' $provas @(
                 'Faça backup dos arquivos importantes antes de qualquer coisa', 'Veja a saúde do disco em Reparar', 'Procure erros no disco (chkdsk /scan)') $null
+        }
+
+        $bl = $m.Bitlocker
+        if ($bl.Conversao) {
+            Somar criptografia provavel "O BitLocker está $($bl.Conversao) o disco agora" "$($bl.Porcentagem)% do disco criptografado neste momento" @(
+                'Deixe o PC ligado e na tomada até terminar: a lentidão passa sozinha', $Global:AvisoBitLocker) $null
+        }
+
+        $pesados = @(Get-Pesados $processos)
+        $indesejados = @($pesados | Where-Object { Test-Indesejado $_ $m.EmJogo })
+        foreach ($p in $indesejados | Select-Object -First 3) {
+            $onde = if ($p.Origem -eq 'temporaria') { 'de uma pasta temporária' } else { 'da pasta AppData' }
+            Somar indesejado possivel "$($p.Nome) é um possível programa indesejado" @(
+                "$($p.Nome): $([math]::Round($p.Sustentado))% do processador, sustentado", 'não tem assinatura digital válida', "roda $onde") @(
+                'Faça uma verificação completa com o antivírus', 'Se você conhece e instalou esse programa, pode ignorar o aviso') abrirseguranca
+        }
+
+        # uso alto sem jogo: um culpado, ou o quanto não dá para ver. Sem intervalos medidos não se acusa ninguém
+        if (-not $m.EmJogo -and @($processos | Where-Object { $null -ne $_.Sustentado }).Count) {
+            $candidatos = @($pesados | Where-Object { $_.Grupo -notin 'antivirus', 'windowsupdate' -and -not (Test-Indesejado $_ $false) })
+            $culpado = $candidatos | Where-Object { -not (Test-UsoDeProposito $_) } | Select-Object -First 1
+            $total = $m.Cpu.Media
+            $visivel = CpuDe { $true }
+            $oculto = if ($null -ne $total) { [math]::Max(0, [math]::Round($total - $visivel)) } else { 0 }
+            if ($culpado) {
+                $servicos = @($culpado.Servicos | Where-Object { $_ }) -join ', '
+                $texto = if ($culpado.Nome -ne 'svchost') { "O programa $($culpado.Nome) está ocupando o processador" }
+                         elseif ($servicos) { "Serviços do Windows estão ocupando o processador: $servicos" }
+                         else { 'Um serviço do Windows (svchost) está ocupando o processador' }
+                $provas = @("$($culpado.Nome): $([math]::Round($culpado.Sustentado))% do processador, sustentado, sem jogo aberto")
+                if ($oculto -ge 20) { $provas += "uso total $([math]::Round($total))%, com $oculto% não identificados" }
+                $confianca = if ($culpado.Sustentado -ge 50) { 'provavel' } else { 'possivel' }
+                Somar programa $confianca $texto $provas @('Reinicie o PC', 'Se voltar depois de reiniciar, atualize ou desinstale o programa') reiniciar
+            }
+            elseif ($total -ge 50 -and ($oculto -ge 50 -or -not $pesados.Count)) {
+                $texto = if ($oculto -ge 20) { 'O processador está ocupado e não dá para ver por quem' } else { 'O uso do processador está dividido entre muitos programas' }
+                Somar programa possivel $texto "uso total $([math]::Round($total))%; programas visíveis somam $([math]::Round($visivel))%; $oculto% não identificados" @(
+                    'Reinicie o PC', 'Se voltar, abra o Gerenciador de Tarefas como administrador e veja a aba Detalhes') reiniciar
+            }
         }
 
         $antivirus = CpuDe { $_.Grupo -eq 'antivirus' }
@@ -86,8 +138,8 @@
 
         $svchost = CpuDe { $_.Nome -eq 'svchost' }
         if ($m.Build -ge 26100 -and $m.TemTpm -eq $false -and $svchost -ge 15 -and $m.KbMaisNovo -ge 5132061) {
-            Somar conhecido possivel 'Problema conhecido desta versão do Windows em PC sem TPM' @("serviços do Windows usando $([math]::Round($svchost))% do processador", 'TPM não encontrado') @(
-                'A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS') $null
+            $passos = @('A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS'; if ($bl.Estado -eq 'ligado') { $Global:AvisoBitLocker })
+            Somar conhecido possivel 'Problema conhecido desta versão do Windows em PC sem TPM' @("serviços do Windows usando $([math]::Round($svchost))% do processador", 'TPM não encontrado') $passos $null
         }
 
         if ($m.WmiMudo) {

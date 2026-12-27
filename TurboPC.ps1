@@ -1974,6 +1974,75 @@ $DiagLibrary = {
         '0x154' = 'o Windows não conseguiu manter dados na memória ou no disco'
     }
 
+    # ---------------- BitLocker
+    # Só o andamento (GetConversionStatus) e o ligado/desligado do Explorador: nada aqui pede ou lê a chave
+    $Global:AvisoBitLocker = 'O BitLocker está ligado: guarde a chave de recuperação antes de mexer na BIOS, no Modo de Segurança ou em reparo fora do Windows.'
+
+    # $Volumes: @(@{Letra;Conversao;Porcentagem}) lidos com admin, ou $null. $Protecao: o valor do Explorador, que não pede admin
+    function ConvertTo-EstadoBitLocker([object[]]$Volumes, $Protecao, [string]$Unidade, [string]$Motivo) {
+        $e = @{ Estado = $null; Conversao = $null; Porcentagem = $null; Medido = $false; Motivo = $null }
+        if ($null -ne $Volumes) {
+            $e.Medido = $true
+            $sistema = $Volumes | Where-Object { $_.Letra -eq $Unidade } | Select-Object -First 1
+            if ($sistema) { $e.Estado = if ($sistema.Conversao -eq 0) { 'desligado' } else { 'ligado' } }
+            # pausado (4 e 5) não é "agora"
+            $agora = $Volumes | Where-Object { $_.Conversao -in 2, 3 } | Select-Object -First 1
+            if ($agora) {
+                $e.Conversao = if ($agora.Conversao -eq 2) { 'criptografando' } else { 'descriptografando' }
+                $e.Porcentagem = [int]$agora.Porcentagem
+            }
+        }
+        if (-not $e.Estado) {
+            if ($Protecao -in 1, 3, 4, 5, 6) { $e.Estado = 'ligado' }
+            elseif ($Protecao -eq 2) { $e.Estado = 'desligado'; $e.Medido = $true }
+        }
+        if (-not $e.Estado -or -not $e.Medido) { $e.Motivo = if ($Motivo) { $Motivo } else { 'erro' } }
+        $e
+    }
+
+    function Get-EstadoBitLocker {
+        param(
+            [scriptblock]$LerVolumes = {
+                Invoke-ComLimite -Segundos $Global:LimiteWmi -Bloco {
+                    try {
+                        @{ Volumes = @(Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction Stop | ForEach-Object {
+                            $s = Invoke-CimMethod -InputObject $_ -MethodName GetConversionStatus -ErrorAction Stop
+                            @{ Letra = $_.DriveLetter; Conversao = [int]$s.ConversionStatus; Porcentagem = [int]$s.EncryptionPercentage }
+                        }) }
+                    } catch { @{ Motivo = if ($_.CategoryInfo.Category -eq 'PermissionDenied') { 'permissao' } else { 'erro' } } }
+                }
+            },
+            [scriptblock]$LerProtecao = {
+                Invoke-ComLimite -Segundos $Global:LimiteWmi -Argumentos $env:SystemDrive -Bloco {
+                    param($u) (New-Object -ComObject Shell.Application).NameSpace("$u\").Self.ExtendedProperty('System.Volume.BitLockerProtection')
+                }
+            })
+        $volumes = $null; $protecao = $null; $motivo = $null
+        $r = & $LerVolumes
+        if (-not $r.Respondeu) { $motivo = 'tempo' }
+        else {
+            $d = @($r.Dados)[0]
+            if ($d -and $d.ContainsKey('Volumes')) { $volumes = @($d.Volumes) } else { $motivo = $d.Motivo }
+        }
+        $r = & $LerProtecao
+        if ($r.Respondeu) { $protecao = @($r.Dados)[0] }
+        ConvertTo-EstadoBitLocker -Volumes $volumes -Protecao $protecao -Unidade $env:SystemDrive -Motivo $motivo
+    }
+
+    Add-Verificacao -Id bitlocker -Nome 'BitLocker' -Icone shield_20_regular -Limite 20 -Coletar {
+        Get-EstadoBitLocker
+        Close-SessaoWmi
+    } -Avaliar {
+        param($d)
+        if ($d.Estado -eq 'ligado') {
+            $detalhe = @($Global:AvisoBitLocker, 'Confira onde a chave está guardada: conta Microsoft, papel impresso ou pendrive.')
+            if ($d.Conversao) { $detalhe += "O disco está $($d.Conversao) agora ($($d.Porcentagem)% criptografado)" }
+            return New-Resultado -Id bitlocker -Estado certo -Texto 'Ligado: guarde a chave de recuperação' -Detalhe ($detalhe -join "`n")
+        }
+        if ($d.Estado -eq 'desligado') { return New-Resultado -Id bitlocker -Estado certo -Texto 'BitLocker desligado no disco do Windows' }
+        New-Resultado -Id bitlocker -Estado naoverificado -Texto 'Não deu para ver o BitLocker' -Motivo $(if ($d.Motivo) { $d.Motivo } else { 'erro' })
+    }
+
     Add-Verificacao -Id espaco -Nome 'Espaço em disco' -Icone hard_drive_20_regular -Limite 10 -Coletar {
         $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'"
         @{ Livre = $d.FreeSpace; Total = $d.Size }
@@ -2729,6 +2798,19 @@ try {
         if ($nosso) { Dizer $true 'Leitor removido. O serviço do PawnIO fica parado até o PC reiniciar' }
         else { Dizer $true 'Leitor removido. O PawnIO é de outro programa e continua instalado' }
     }
+    # quem a pessoa abre para usar: pesar é o esperado, não é defeito
+    $Global:ProgramasDeUso = 'chrome', 'msedge', 'msedgewebview2', 'firefox', 'opera', 'brave', 'vivaldi',
+        'Adobe Premiere Pro', 'AfterFX', 'Photoshop', 'Resolve', 'ffmpeg', 'HandBrake', 'obs64', 'kdenlive', 'CapCut', 'blender',
+        'devenv', 'Code', 'MSBuild', 'VBCSCompiler', 'cl', 'link', 'dotnet', 'node', 'python', 'java', 'javac', 'gradle', 'cargo', 'rustc', 'gcc', 'cc1plus'
+    function Test-UsoDeProposito($Processo) { [bool]($Processo.Janela -or $Global:ProgramasDeUso -contains $Processo.Nome) }
+    # processo que a análise não pode chamar de defeito nem de outra coisa: só o que se manteve pesado
+    function Get-Pesados([object[]]$Processos) {
+        @($Processos | Where-Object { $_ -and $_.Sustentado -ge 20 } | Sort-Object { $_.Sustentado } -Descending)
+    }
+    function Test-Indesejado($Processo, [bool]$EmJogo) {
+        [bool]($Processo.Origem -and $Processo.Assinado -eq $false -and $Processo.Sustentado -ge 20 -and -not ($EmJogo -and $Processo.Janela))
+    }
+
     # Função pura: recebe a medição e não consulta o Windows. Campo não medido ($null) nunca vira causa.
     function Get-CausasLentidao {
         param([Parameter(Mandatory)][hashtable]$Medicao)
@@ -2751,6 +2833,45 @@ try {
             if ($m.Eventos.Disco -gt 0) { $provas += "$($m.Eventos.Disco) erro(s) de disco no registro em 7 dias" }
             Somar disco $confianca 'O disco está demorando a responder' $provas @(
                 'Faça backup dos arquivos importantes antes de qualquer coisa', 'Veja a saúde do disco em Reparar', 'Procure erros no disco (chkdsk /scan)') $null
+        }
+
+        $bl = $m.Bitlocker
+        if ($bl.Conversao) {
+            Somar criptografia provavel "O BitLocker está $($bl.Conversao) o disco agora" "$($bl.Porcentagem)% do disco criptografado neste momento" @(
+                'Deixe o PC ligado e na tomada até terminar: a lentidão passa sozinha', $Global:AvisoBitLocker) $null
+        }
+
+        $pesados = @(Get-Pesados $processos)
+        $indesejados = @($pesados | Where-Object { Test-Indesejado $_ $m.EmJogo })
+        foreach ($p in $indesejados | Select-Object -First 3) {
+            $onde = if ($p.Origem -eq 'temporaria') { 'de uma pasta temporária' } else { 'da pasta AppData' }
+            Somar indesejado possivel "$($p.Nome) é um possível programa indesejado" @(
+                "$($p.Nome): $([math]::Round($p.Sustentado))% do processador, sustentado", 'não tem assinatura digital válida', "roda $onde") @(
+                'Faça uma verificação completa com o antivírus', 'Se você conhece e instalou esse programa, pode ignorar o aviso') abrirseguranca
+        }
+
+        # uso alto sem jogo: um culpado, ou o quanto não dá para ver. Sem intervalos medidos não se acusa ninguém
+        if (-not $m.EmJogo -and @($processos | Where-Object { $null -ne $_.Sustentado }).Count) {
+            $candidatos = @($pesados | Where-Object { $_.Grupo -notin 'antivirus', 'windowsupdate' -and -not (Test-Indesejado $_ $false) })
+            $culpado = $candidatos | Where-Object { -not (Test-UsoDeProposito $_) } | Select-Object -First 1
+            $total = $m.Cpu.Media
+            $visivel = CpuDe { $true }
+            $oculto = if ($null -ne $total) { [math]::Max(0, [math]::Round($total - $visivel)) } else { 0 }
+            if ($culpado) {
+                $servicos = @($culpado.Servicos | Where-Object { $_ }) -join ', '
+                $texto = if ($culpado.Nome -ne 'svchost') { "O programa $($culpado.Nome) está ocupando o processador" }
+                         elseif ($servicos) { "Serviços do Windows estão ocupando o processador: $servicos" }
+                         else { 'Um serviço do Windows (svchost) está ocupando o processador' }
+                $provas = @("$($culpado.Nome): $([math]::Round($culpado.Sustentado))% do processador, sustentado, sem jogo aberto")
+                if ($oculto -ge 20) { $provas += "uso total $([math]::Round($total))%, com $oculto% não identificados" }
+                $confianca = if ($culpado.Sustentado -ge 50) { 'provavel' } else { 'possivel' }
+                Somar programa $confianca $texto $provas @('Reinicie o PC', 'Se voltar depois de reiniciar, atualize ou desinstale o programa') reiniciar
+            }
+            elseif ($total -ge 50 -and ($oculto -ge 50 -or -not $pesados.Count)) {
+                $texto = if ($oculto -ge 20) { 'O processador está ocupado e não dá para ver por quem' } else { 'O uso do processador está dividido entre muitos programas' }
+                Somar programa possivel $texto "uso total $([math]::Round($total))%; programas visíveis somam $([math]::Round($visivel))%; $oculto% não identificados" @(
+                    'Reinicie o PC', 'Se voltar, abra o Gerenciador de Tarefas como administrador e veja a aba Detalhes') reiniciar
+            }
         }
 
         $antivirus = CpuDe { $_.Grupo -eq 'antivirus' }
@@ -2816,8 +2937,8 @@ try {
 
         $svchost = CpuDe { $_.Nome -eq 'svchost' }
         if ($m.Build -ge 26100 -and $m.TemTpm -eq $false -and $svchost -ge 15 -and $m.KbMaisNovo -ge 5132061) {
-            Somar conhecido possivel 'Problema conhecido desta versão do Windows em PC sem TPM' @("serviços do Windows usando $([math]::Round($svchost))% do processador", 'TPM não encontrado') @(
-                'A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS') $null
+            $passos = @('A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS'; if ($bl.Estado -eq 'ligado') { $Global:AvisoBitLocker })
+            Somar conhecido possivel 'Problema conhecido desta versão do Windows em PC sem TPM' @("serviços do Windows usando $([math]::Round($svchost))% do processador", 'TPM não encontrado') $passos $null
         }
 
         if ($m.WmiMudo) {
@@ -2903,30 +3024,80 @@ try {
         }
     }
 
-    # Uso médio por programa entre a primeira e a última foto, somando por nome e grupo.
+    # Uso médio por programa entre a primeira e a última foto, somando por nome, grupo e serviços.
+    # Sustentado: o que o programa manteve em pelo menos dois terços dos intervalos ($null com menos de três).
     # Cada foto: @{Tempo (100 ns); Processos=@(@{Id;Nome;Cpu;MemoriaMB})}; $Servicos: PID -> nomes dos serviços
     function Get-ProcessosSomados([object[]]$Fotos, [int]$Processadores, [hashtable]$Servicos) {
         $total = [double]($Fotos[-1].Tempo - $Fotos[0].Tempo) * $Processadores
         if ($total -le 0) { return }
+        $intervalos = $Fotos.Count - 1
         $soma = @{}
         function Entrada($p) {
             $nome = $p.Nome -replace '#\d+$'
-            $grupo = Get-GrupoProcesso $nome $Servicos[[int]$p.Id]
-            if (-not $soma["$nome|$grupo"]) { $soma["$nome|$grupo"] = @{ Nome = $nome; Grupo = $grupo; Cpu = 0.0; MemoriaMB = 0 } }
-            $soma["$nome|$grupo"]
+            $seus = @($Servicos[[int]$p.Id] | Where-Object { $_ } | Sort-Object)
+            $grupo = Get-GrupoProcesso $nome $seus
+            $chave = "$nome|$grupo|$($seus -join ',')"
+            if (-not $soma[$chave]) { $soma[$chave] = @{ Nome = $nome; Grupo = $grupo; Servicos = $seus; Ids = @(); Cpu = 0.0; MemoriaMB = 0; Partes = (New-Object double[] $intervalos) } }
+            $soma[$chave]
         }
-        for ($i = 1; $i -lt $Fotos.Count; $i++) {
+        for ($i = 1; $i -le $intervalos; $i++) {
             $antes = @{}
             foreach ($p in $Fotos[$i - 1].Processos) { $antes[[int]$p.Id] = $p }
+            $passou = [double]($Fotos[$i].Tempo - $Fotos[$i - 1].Tempo) * $Processadores
             foreach ($p in $Fotos[$i].Processos) {
                 $a = $antes[[int]$p.Id]
                 # quem não estava na foto anterior nasceu no meio: todo o tempo dele é deste intervalo
                 $uso = if ($a -and ($a.Nome -replace '#\d+$') -eq ($p.Nome -replace '#\d+$')) { [double]$p.Cpu - [double]$a.Cpu } else { [double]$p.Cpu }
-                if ($uso -gt 0) { (Entrada $p).Cpu += $uso }
+                if ($uso -gt 0) {
+                    $e = Entrada $p
+                    $e.Cpu += $uso
+                    if ($passou -gt 0) { $e.Partes[$i - 1] += 100 * $uso / $passou }
+                }
             }
         }
-        foreach ($p in $Fotos[-1].Processos) { (Entrada $p).MemoriaMB += $p.MemoriaMB }
-        foreach ($e in $soma.Values) { $e.Cpu = [math]::Round(100 * $e.Cpu / $total, 1); $e }
+        foreach ($p in $Fotos[-1].Processos) { $e = Entrada $p; $e.MemoriaMB += $p.MemoriaMB; $e.Ids += [int]$p.Id }
+        foreach ($e in $soma.Values) {
+            $e.Cpu = [math]::Round(100 * $e.Cpu / $total, 1)
+            $e.Sustentado = if ($intervalos -ge 3) { [math]::Round(@($e.Partes | Sort-Object -Descending)[[math]::Ceiling(2 * $intervalos / 3) - 1], 1) } else { $null }
+            $e.Remove('Partes')
+            $e
+        }
+    }
+
+    # só a categoria: o caminho tem o nome da pessoa e não sai daqui
+    function Get-OrigemDoPrograma([string]$Caminho) {
+        if ($Caminho -match '\\Temp\\') { 'temporaria' } elseif ($Caminho -match '\\AppData\\') { 'appdata' }
+    }
+
+    function Read-Programa([int]$Id) {
+        $p = Get-Process -Id $Id -ErrorAction SilentlyContinue
+        if (-not $p) { return @{} }
+        # sem admin o caminho de processo de outra conta vem vazio: fica sem conferir
+        $caminho = $p.Path
+        $assinatura = $null
+        if (Get-OrigemDoPrograma $caminho) {
+            $r = Invoke-ComLimite -Segundos 10 -Argumentos $caminho -Bloco { param($c) "$((Get-AuthenticodeSignature -LiteralPath $c).Status)" }
+            if ($r.Respondeu) { $assinatura = @($r.Dados)[0] }
+        }
+        @{ Caminho = $caminho; Janela = $p.MainWindowHandle -ne [IntPtr]::Zero; Assinatura = $assinatura }
+    }
+
+    # janela, origem e assinatura, só de quem se manteve pesado
+    function Add-DadosDoPrograma([object[]]$Processos, [scriptblock]$Ler = { param($id) Read-Programa $id }) {
+        foreach ($e in $Processos) {
+            if ($e.Sustentado -ge 20) {
+                foreach ($id in $e.Ids) {
+                    $d = & $Ler $id
+                    if ($d.Janela) { $e.Janela = $true }
+                    $origem = Get-OrigemDoPrograma $d.Caminho
+                    # um sem assinatura basta: os outros do mesmo nome não o escondem
+                    if (-not $origem -or $e.Assinado -eq $false) { continue }
+                    $e.Origem = $origem
+                    $e.Assinado = if ($d.Assinatura -eq 'Valid') { $true } elseif ($d.Assinatura -and $d.Assinatura -ne 'UnknownError') { $false } else { $null }
+                }
+            }
+            $e
+        }
     }
 
     # ---------------- WMI que não responde
@@ -3261,6 +3432,7 @@ try {
         # as duas listas de fotos não se misturam: nomes e relógios são diferentes
         $escolhidas = @(if ($fotos.Count -ge 2) { $fotos } else { $fotosSem })
         $processos = if ($escolhidas.Count -ge 2) { @(Get-ProcessosSomados -Fotos $escolhidas -Processadores ([Environment]::ProcessorCount) -Servicos (Get-ServicosPorPid) | Sort-Object { $_.Cpu } -Descending) } else { $null }
+        if ($processos) { $processos = @(Add-DadosDoPrograma $processos) }
 
         $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
         $tpm = $null; $kb = $null
@@ -3277,6 +3449,7 @@ try {
         } else { $null }
         $chave = Get-Wmi -Consulta ${function:Get-ChaveUsuario}
         if (-not $chave) { $chave = 'HKCU:' }
+        $bitlocker = Get-EstadoBitLocker
         Close-SessaoWmi
 
         @{
@@ -3302,6 +3475,7 @@ try {
             WmiMudo    = [bool]$Global:WmiMudo
             ClientesWmi = @(if ($Global:WmiMudo) { Get-ClientesWmi })
             Antivirus  = $antivirus
+            Bitlocker  = $bitlocker
             EmJogo     = Test-JogoAberto $processos
             Build      = $build
             TemTpm     = $tpm
@@ -3320,12 +3494,17 @@ try {
             if ($null -eq $d.Disco -or $null -eq $d.Disco.SustentadoMs) { 'disco' }
             if ($null -eq $d.Memoria) { 'memória' }
             if ($null -eq $d.Processos) { 'programas' }
+            if ($d.Bitlocker -and -not $d.Bitlocker.Medido) { 'criptografia do disco' }
             if ($null -eq $d.Eventos -or $null -eq $d.Eventos.Disco) { 'registro do Windows' }
         )
         $detalhe = @($causas | ForEach-Object { "$($_.Texto) ($(if ($_.Confianca -eq 'provavel') { 'provável' } else { 'possível' })): $($_.Provas -join '; ')" })
         if ($faltou.Count) { $detalhe += "Não medido: $($faltou -join ', ')" }
-        $dados = @{ Causas = $causas; Medicao = $d; SemCausa = -not $causas.Count }
-        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Detalhe ((@('Se ele não estava lento agora, meça de novo na hora em que estiver') + $detalhe) -join "`n") -Dados $dados }
+        # programa em uso de propósito não é defeito: só se diz quem pesa
+        $pesa = @(Get-Pesados $d.Processos | Where-Object { (Test-UsoDeProposito $_) -and -not (Test-Indesejado $_ $d.EmJogo) } | Select-Object -First 3)
+        $quem = if ($pesa.Count) { "Quem mais pesa no processador: $(($pesa | ForEach-Object { "$($_.Nome) ($([math]::Round($_.Sustentado))%)" }) -join ', ')" }
+        if ($quem) { $detalhe += $quem }
+        $dados = @{ Causas = $causas; Medicao = $d; SemCausa = -not $causas.Count; QuemPesa = $pesa }
+        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto $(if ($quem) { $quem } else { 'Não achamos a causa' }) -Detalhe ((@('Se ele não estava lento agora, meça de novo na hora em que estiver') + $detalhe) -join "`n") -Dados $dados }
         $primeira = $causas[0]
         $estado = if ($primeira.Id -eq 'disco' -and $primeira.Confianca -eq 'provavel') { 'urgente' } else { 'atencao' }
         $texto = if ($primeira.Confianca -eq 'provavel') { $primeira.Texto } else { "Pode ser: $($primeira.Texto)" }
@@ -3602,6 +3781,8 @@ $ReparoLibrary = {
             chkdsk = { Invoke-TTasks -Ids chkdsk -PassThru -Label 'Reparo completo: chkdsk' }
             dism   = { Invoke-TTasks -Ids dism -PassThru -Label 'Reparo completo: DISM' }
             sfc    = { Invoke-TTasks -Ids sfc -PassThru -Label 'Reparo completo: SFC' }
+            # não é etapa: só decide se o aviso da chave de recuperação entra no fim
+            bitlocker = { Get-EstadoBitLocker; Close-SessaoWmi }
         }
     }
 
@@ -3691,6 +3872,10 @@ $ReparoLibrary = {
                 'nadaerrado'
             }
         if ($avisoSaude) { $proximo += 'Não deu para conferir a saúde do disco: faça backup por garantia.' }
+        if ($Etapas.bitlocker) {
+            $bl = try { @(& $Etapas.bitlocker) | Select-Object -Last 1 } catch {}
+            if ($bl.Estado -eq 'ligado') { $proximo += $Global:AvisoBitLocker }
+        }
         @{ Resultado = $resultado; Etapas = @($feitas); Proximo = ($proximo -join ' ') }
     }
 }
@@ -3746,7 +3931,8 @@ $RelatorioLibrary = {
             $porCpu = @($m.Processos | Sort-Object { $_.Cpu } -Descending | Select-Object -First 10)
             $porMemoria = @($m.Processos | Sort-Object { $_.MemoriaMB } -Descending | Select-Object -First 5 | Where-Object { $porCpu -notcontains $_ })
             foreach ($p in $porCpu + $porMemoria) {
-                $nomeP = if ($p.Grupo) { "$($p.Nome) ($($p.Grupo))" } else { $p.Nome }
+                $extra = @(@($p.Servicos | Where-Object { $_ }) + @($p.Grupo | Where-Object { $_ })) -join ', '
+                $nomeP = if ($extra) { "$($p.Nome) ($extra)" } else { $p.Nome }
                 [void]$h.Append("<tr><td>$(ConvertTo-TextoHtml $nomeP)</td><td>$($p.Cpu)%</td><td>$($p.MemoriaMB) MB</td></tr>")
             }
             [void]$h.Append('</table>')
