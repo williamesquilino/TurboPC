@@ -1,11 +1,23 @@
 ﻿# [parte] Executar tarefas, gravar e aplicar o desfazer; fim da biblioteca
     $Global:UndoDir = Join-Path $env:ProgramData 'TurboPC\desfazer'
 
+    # -PassThru devolve @{Id;Ok;Mensagem} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
+    # -Historico grava a execução mesmo quando não há nada para desfazer (correções).
     function Invoke-TTasks {
-        param([string[]]$Ids, [switch]$RestorePoint, [scriptblock]$OnProgress, [string]$Label = 'Otimização')
+        param([string[]]$Ids, [switch]$RestorePoint, [scriptblock]$OnProgress, [string]$Label = 'Otimização',
+              [switch]$PassThru, [switch]$Historico)
         $sel   = @($TTasks | Where-Object { $Ids -contains $_.Id })
         $total = [math]::Max(1, $sel.Count + [int][bool]$RestorePoint)
         $i = 0
+        $feitas = @()
+        # enquanto roda, o log também anota a última mensagem de sucesso e de erro da tarefa atual
+        $tlogNota = @{}
+        $tlogOriginal = ${function:Write-TLog}
+        function Write-TLog {
+            param([string]$Message, [string]$Level = 'INFO')
+            if ($Level -in 'OK', 'ERRO') { $tlogNota[$Level] = $Message.Trim() }
+            & $tlogOriginal $Message $Level
+        }
         $Global:TotalFreed = [int64]0
         $Global:UndoItems = New-Object Collections.ArrayList
         $Global:UndoNotes = New-Object Collections.ArrayList
@@ -15,12 +27,13 @@
         elseif (-not $Global:SessionUser) { Write-TLog '  ninguém logado na tela: ajustes de usuário vão para a conta que executou' 'WARN' }
 
         if ($RestorePoint) {
-            if ($OnProgress) { & $OnProgress 0 'Criando ponto de restauração...' }
+            if ($OnProgress) { $null = & $OnProgress 0 'Criando ponto de restauração...' }
             New-TRestorePoint
             $i++
         }
         foreach ($t in $sel) {
-            if ($OnProgress) { & $OnProgress ([int](100 * $i / $total)) $t.Name }
+            if ($OnProgress) { $null = & $OnProgress ([int](100 * $i / $total)) $t.Name }
+            $tlogNota.Clear()
             Write-TLog "> $($t.Name)" 'STEP'
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
@@ -28,10 +41,14 @@
                 Write-TLog ('  concluído em {0:N1}s' -f $sw.Elapsed.TotalSeconds)
             } catch {
                 Write-TLog "  falhou: $($_.Exception.Message)" 'ERRO'
+                $tlogNota.ERRO = $_.Exception.Message
             }
+            $ok = -not $tlogNota.ContainsKey('ERRO')
+            $feitas += [pscustomobject]@{ Id = $t.Id; Ok = $ok; Mensagem = $(if ($ok) { $tlogNota.OK } else { $tlogNota.ERRO }) }
             $i++
         }
         if (@($sel | Where-Object Cat -eq 'Limpeza').Count) { Add-UndoNote 'Arquivos apagados na limpeza não voltam (eram temporários e cache, o Windows recria o que precisar).' }
+        if ($Historico -and -not ($Global:UndoItems.Count + $Global:UndoNotes.Count)) { Add-UndoNote 'Este reparo não tem o que desfazer.' }
         if ($Global:UndoItems.Count -or $Global:UndoNotes.Count) {
             try {
                 New-Item -ItemType Directory -Path $Global:UndoDir -Force | Out-Null
@@ -44,8 +61,9 @@
             } catch { Write-TLog "  não foi possível salvar o desfazer: $($_.Exception.Message)" 'WARN' }
         }
         $Global:UndoItems = $null
-        if ($OnProgress) { & $OnProgress 100 'Concluído' }
+        if ($OnProgress) { $null = & $OnProgress 100 'Concluído' }
         Write-TLog "==== Fim. Espaço liberado: $(Format-Size $Global:TotalFreed). Reinicie o PC para aplicar tudo. ====" 'STEP'
+        if ($PassThru) { $feitas }
     }
 
     function Get-UndoRuns {

@@ -13,6 +13,7 @@
 #include diagnostico/base.ps1
 #include diagnostico/verificacoes-sistema.ps1
 #include diagnostico/execucao.ps1
+#include diagnostico/correcoes.ps1
 #include core/linha-de-comando.ps1
 #include interface/xaml/janela-e-estilos.xaml
 #include interface/xaml/painel.xaml

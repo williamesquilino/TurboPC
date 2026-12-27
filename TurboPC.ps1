@@ -907,7 +907,7 @@ $TaskLibrary = {
             Desc='Procura e corrige arquivos do Windows corrompidos. Bom para PC com erros estranhos ou tela azul.'
             Action={
                 $c = Invoke-Exe "$env:windir\System32\sfc.exe" '/scannow'
-                Write-TLog "  SFC terminou (código $c). Detalhes em C:\Windows\Logs\CBS\CBS.log" 'OK'
+                Write-ResultadoReparo (Get-ResultadoSfc $c)
             } }
 
         [pscustomobject]@{ Id='dism'; Cat='Reparo'; Rec=$false; Warn='Precisa de internet e pode levar de 15 a 40 minutos.'
@@ -915,7 +915,7 @@ $TaskLibrary = {
             Desc='Conserta a base que o SFC usa. Rode antes do SFC quando o SFC não conseguir corrigir.'
             Action={
                 $c = Invoke-Exe "$env:windir\System32\dism.exe" '/Online /Cleanup-Image /RestoreHealth'
-                if ($c -eq 0) { Write-TLog '  DISM concluído sem erros' 'OK' } else { Write-TLog "  DISM terminou com código $c" 'WARN' }
+                if ($c -in 0, 3010) { Write-TLog '  DISM concluído sem erros' 'OK' } else { Write-TLog "  DISM terminou com código $c" 'ERRO' }
             } }
 
         [pscustomobject]@{ Id='componentcleanup'; Cat='Reparo'; Rec=$false; Warn='Pode levar de 5 a 20 minutos.'
@@ -923,7 +923,7 @@ $TaskLibrary = {
             Desc='Remove versões antigas de atualizações já instaladas. Costuma liberar alguns GB.'
             Action={
                 $c = Invoke-Exe "$env:windir\System32\dism.exe" '/Online /Cleanup-Image /StartComponentCleanup'
-                if ($c -eq 0) { Write-TLog '  limpeza de componentes concluída' 'OK' } else { Write-TLog "  DISM terminou com código $c" 'WARN' }
+                if ($c -in 0, 3010) { Write-TLog '  limpeza de componentes concluída' 'OK' } else { Write-TLog "  DISM terminou com código $c" 'ERRO' }
             } }
 
         [pscustomobject]@{ Id='chkdsk'; Cat='Reparo'; Rec=$false; Warn=''
@@ -931,7 +931,7 @@ $TaskLibrary = {
             Desc='Analisa o sistema de arquivos do C: sem precisar reiniciar (chkdsk /scan).'
             Action={
                 $c = Invoke-Exe "$env:windir\System32\chkdsk.exe" "$env:SystemDrive /scan"
-                if ($c -eq 0) { Write-TLog '  nenhum erro encontrado no disco' 'OK' } else { Write-TLog "  chkdsk encontrou problemas (código $c). Rode 'chkdsk C: /f' e reinicie." 'WARN' }
+                if ($c -eq 0) { Write-TLog '  nenhum erro encontrado no disco' 'OK' } else { Write-TLog "  chkdsk encontrou problemas (código $c). Rode 'chkdsk C: /f' e reinicie." 'ERRO' }
             } }
 
         [pscustomobject]@{ Id='netreset'; Cat='Reparo'; Rec=$false
@@ -940,37 +940,23 @@ $TaskLibrary = {
             Desc='Para quando a internet "está conectada" mas nada abre.'
             Action={
                 Add-UndoNote 'Reset de rede não tem como desfazer (IP fixo e VPN podem precisar ser configurados de novo).'
-                netsh winsock reset | Out-Null
-                netsh int ip reset | Out-Null
+                $r = Reset-Rede
                 ipconfig /flushdns | Out-Null
-                Write-TLog '  pilha de rede resetada (reinicie o PC)' 'OK'
+                Write-ResultadoReparo $r
             } }
 
         [pscustomobject]@{ Id='wureset'; Cat='Reparo'; Rec=$false; Warn='O próximo Windows Update demora mais, porque ele reconstrói o histórico.'
             Name='Consertar o Windows Update'
             Desc='Para quando as atualizações ficam travadas em 0% ou falham sempre. Recria as pastas SoftwareDistribution e catroot2 (as antigas ficam com ".old").'
             Action={
-                $svcs = 'wuauserv', 'bits', 'cryptsvc', 'msiserver'
-                foreach ($s in $svcs) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
-                foreach ($d in "$env:windir\SoftwareDistribution", "$env:windir\System32\catroot2") {
-                    try {
-                        if (Test-Path "$d.old") { Remove-Item "$d.old" -Recurse -Force -ErrorAction SilentlyContinue }
-                        if (Test-Path $d) { Rename-Item -Path $d -NewName "$(Split-Path $d -Leaf).old" -ErrorAction Stop }
-                        Write-TLog "  $d recriada"
-                    } catch { Write-TLog "  não foi possível renomear $d ($($_.Exception.Message))" 'WARN' }
-                }
-                foreach ($s in $svcs) { Start-Service -Name $s -ErrorAction SilentlyContinue }
-                Write-TLog '  Windows Update resetado' 'OK'
+                Write-ResultadoReparo (Reset-WindowsUpdate)
             } }
 
         [pscustomobject]@{ Id='printqueue'; Cat='Reparo'; Rec=$false; Warn='Cancela todas as impressões que estão na fila.'
             Name='Destravar fila de impressão'
             Desc='Para quando um documento trava a fila e nada mais imprime. Reinicia o Spooler e limpa os trabalhos presos.'
             Action={
-                Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
-                [void](Clear-PathContents @("$env:windir\System32\spool\PRINTERS"))
-                Start-Service -Name Spooler -ErrorAction SilentlyContinue
-                Write-TLog '  fila de impressão limpa' 'OK'
+                Write-ResultadoReparo (Clear-FilaImpressao)
             } }
 
         [pscustomobject]@{ Id='timesync'; Cat='Reparo'; Rec=$false; Warn=''
@@ -980,7 +966,14 @@ $TaskLibrary = {
                 if ((Get-Service w32time -ErrorAction SilentlyContinue).StartType -eq 'Disabled') { Set-Svc 'w32time' 'Manual' }
                 Start-Service -Name w32time -ErrorAction SilentlyContinue
                 $c = Invoke-Exe "$env:windir\System32\w32tm.exe" '/resync /force'
-                if ($c -eq 0) { Write-TLog '  relógio sincronizado' 'OK' } else { Write-TLog "  w32tm terminou com código $c" 'WARN' }
+                if ($c -eq 0) { Write-TLog '  relógio sincronizado' 'OK' } else { Write-TLog "  w32tm terminou com código $c" 'ERRO' }
+            } }
+
+        [pscustomobject]@{ Id='audiostart'; Cat='Reparo'; Rec=$false; Warn=''
+            Name='Iniciar o serviço de som'
+            Desc='Para quando o PC fica sem som porque o serviço de áudio do Windows parou ou foi desligado.'
+            Action={
+                Write-ResultadoReparo (Start-ServicosAudio)
             } }
 
         [pscustomobject]@{ Id='iconcache'; Cat='Reparo'; Rec=$false; Warn='Vale depois de reiniciar.'
@@ -995,6 +988,110 @@ $TaskLibrary = {
             } }
     )
 
+    # ---- reparos que só dizem OK depois de conferir
+    # A decisão fica nestas funções, com os comandos injetáveis, para os testes não tocarem no Windows.
+    function New-ResultadoReparo([bool]$Ok, [string]$Mensagem) { [pscustomobject]@{ Ok = $Ok; Mensagem = $Mensagem } }
+
+    function Write-ResultadoReparo($Resultado) {
+        Write-TLog "  $($Resultado.Mensagem)" $(if ($Resultado.Ok) { 'OK' } else { 'ERRO' })
+    }
+
+    function Get-ResultadoSfc($Codigo) {
+        $onde = 'Detalhes em C:\Windows\Logs\CBS\CBS.log'
+        if ($null -ne $Codigo -and $Codigo -eq 0) { New-ResultadoReparo $true "SFC terminou sem pendências. $onde" }
+        else { New-ResultadoReparo $false "SFC não conseguiu concluir (código $Codigo). $onde" }
+    }
+
+    function Reset-Rede {
+        param([scriptblock]$Rodar = { param($a) Invoke-Exe "$env:windir\System32\netsh.exe" $a })
+        $falhas = @(foreach ($a in 'winsock reset', 'int ip reset') {
+            $c = & $Rodar $a
+            if ($c -ne 0) { "netsh $a (código $c)" }
+        })
+        if ($falhas) { New-ResultadoReparo $false "a rede não foi resetada por completo: $($falhas -join ', ')" }
+        else { New-ResultadoReparo $true 'pilha de rede resetada (reinicie o PC)' }
+    }
+
+    # Renomeia cada pasta para ".old". A cópia antiga só é apagada depois que a nova existe.
+    function Reset-WindowsUpdate {
+        param(
+            [string[]]$Pastas = @("$env:windir\SoftwareDistribution", "$env:windir\System32\catroot2"),
+            [scriptblock]$Parar = { param($s) Stop-Service -Name $s -Force -ErrorAction SilentlyContinue },
+            [scriptblock]$Iniciar = { param($s)
+                Start-Service -Name $s -ErrorAction SilentlyContinue
+                (Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running' }
+        )
+        $svcs = 'wuauserv', 'bits', 'cryptsvc', 'msiserver'
+        $falhas = @()
+        try {
+            foreach ($s in $svcs) { $null = & $Parar $s }
+            foreach ($d in $Pastas) {
+                try {
+                    if (-not (Test-Path -LiteralPath $d)) { continue }
+                    $leaf = Split-Path $d -Leaf
+                    $aparte = $null
+                    if (Test-Path -LiteralPath "$d.old") {
+                        $aparte = "$d.old-" + [guid]::NewGuid().ToString('N').Substring(0, 8)
+                        Rename-Item -LiteralPath "$d.old" -NewName (Split-Path $aparte -Leaf) -ErrorAction Stop
+                    }
+                    try { Rename-Item -LiteralPath $d -NewName "$leaf.old" -ErrorAction Stop }
+                    catch {
+                        if ($aparte) { Rename-Item -LiteralPath $aparte -NewName "$leaf.old" -ErrorAction SilentlyContinue }
+                        throw
+                    }
+                    if ($aparte) { Remove-Item -LiteralPath $aparte -Recurse -Force -ErrorAction SilentlyContinue }
+                    Write-TLog "  $d recriada"
+                } catch { $falhas += "não foi possível renomear $d ($($_.Exception.Message))" }
+            }
+        } catch {
+            $falhas += $_.Exception.Message
+        } finally {
+            foreach ($s in $svcs) {
+                $voltou = try { [bool](& $Iniciar $s) } catch { $false }
+                if (-not $voltou) { $falhas += "o serviço $s não voltou" }
+            }
+        }
+        if ($falhas) { New-ResultadoReparo $false "Windows Update não foi resetado: $($falhas -join '; ')" }
+        else { New-ResultadoReparo $true 'Windows Update resetado' }
+    }
+
+    function Clear-FilaImpressao {
+        param(
+            [string]$Pasta = "$env:windir\System32\spool\PRINTERS",
+            [scriptblock]$Parar = { param($s) Stop-Service -Name $s -Force -ErrorAction SilentlyContinue },
+            [scriptblock]$Iniciar = { param($s)
+                Start-Service -Name $s -ErrorAction SilentlyContinue
+                (Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running' }
+        )
+        $falhas = @()
+        try {
+            $null = & $Parar 'Spooler'
+            [void](Clear-PathContents @($Pasta))
+            # conferido com o serviço parado: depois de religado podem chegar impressões novas
+            $presos = @(Get-ChildItem -LiteralPath $Pasta -Force -ErrorAction Stop).Count
+            if ($presos) { $falhas += "$presos arquivo(s) continuam na fila" }
+        } catch {
+            $falhas += "não deu para limpar a fila ($($_.Exception.Message))"
+        } finally {
+            $voltou = try { [bool](& $Iniciar 'Spooler') } catch { $false }
+            if (-not $voltou) { $falhas += 'o serviço de impressão não voltou' }
+        }
+        if ($falhas) { New-ResultadoReparo $false ($falhas -join '; ') }
+        else { New-ResultadoReparo $true 'fila de impressão limpa' }
+    }
+
+    function Start-ServicosAudio {
+        param([scriptblock]$Iniciar = { param($s)
+            if ((Get-Service -Name $s -ErrorAction SilentlyContinue).StartType -eq 'Disabled') { Set-Svc $s 'Automatic' }
+            Start-Service -Name $s -ErrorAction SilentlyContinue
+            (Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running' })
+        $parados = @(foreach ($s in 'AudioEndpointBuilder', 'Audiosrv') {
+            $rodando = try { [bool](& $Iniciar $s) } catch { $false }
+            if (-not $rodando) { $s }
+        })
+        if ($parados) { New-ResultadoReparo $false "serviço de som não iniciou: $($parados -join ', ')" }
+        else { New-ResultadoReparo $true 'serviço de som rodando' }
+    }
     # Rec = perfil Escritório; Game = perfil Jogos (nunca inclui o que mexe no Xbox)
     $GameIds = 'temp','wucache','browsercache','dumps','dns','thumbcache','appcache',
                'powerplan','startupdelay','gamedvr','suggestions','browserbg',
@@ -1067,11 +1164,23 @@ $TaskLibrary = {
 
     $Global:UndoDir = Join-Path $env:ProgramData 'TurboPC\desfazer'
 
+    # -PassThru devolve @{Id;Ok;Mensagem} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
+    # -Historico grava a execução mesmo quando não há nada para desfazer (correções).
     function Invoke-TTasks {
-        param([string[]]$Ids, [switch]$RestorePoint, [scriptblock]$OnProgress, [string]$Label = 'Otimização')
+        param([string[]]$Ids, [switch]$RestorePoint, [scriptblock]$OnProgress, [string]$Label = 'Otimização',
+              [switch]$PassThru, [switch]$Historico)
         $sel   = @($TTasks | Where-Object { $Ids -contains $_.Id })
         $total = [math]::Max(1, $sel.Count + [int][bool]$RestorePoint)
         $i = 0
+        $feitas = @()
+        # enquanto roda, o log também anota a última mensagem de sucesso e de erro da tarefa atual
+        $tlogNota = @{}
+        $tlogOriginal = ${function:Write-TLog}
+        function Write-TLog {
+            param([string]$Message, [string]$Level = 'INFO')
+            if ($Level -in 'OK', 'ERRO') { $tlogNota[$Level] = $Message.Trim() }
+            & $tlogOriginal $Message $Level
+        }
         $Global:TotalFreed = [int64]0
         $Global:UndoItems = New-Object Collections.ArrayList
         $Global:UndoNotes = New-Object Collections.ArrayList
@@ -1081,12 +1190,13 @@ $TaskLibrary = {
         elseif (-not $Global:SessionUser) { Write-TLog '  ninguém logado na tela: ajustes de usuário vão para a conta que executou' 'WARN' }
 
         if ($RestorePoint) {
-            if ($OnProgress) { & $OnProgress 0 'Criando ponto de restauração...' }
+            if ($OnProgress) { $null = & $OnProgress 0 'Criando ponto de restauração...' }
             New-TRestorePoint
             $i++
         }
         foreach ($t in $sel) {
-            if ($OnProgress) { & $OnProgress ([int](100 * $i / $total)) $t.Name }
+            if ($OnProgress) { $null = & $OnProgress ([int](100 * $i / $total)) $t.Name }
+            $tlogNota.Clear()
             Write-TLog "> $($t.Name)" 'STEP'
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
@@ -1094,10 +1204,14 @@ $TaskLibrary = {
                 Write-TLog ('  concluído em {0:N1}s' -f $sw.Elapsed.TotalSeconds)
             } catch {
                 Write-TLog "  falhou: $($_.Exception.Message)" 'ERRO'
+                $tlogNota.ERRO = $_.Exception.Message
             }
+            $ok = -not $tlogNota.ContainsKey('ERRO')
+            $feitas += [pscustomobject]@{ Id = $t.Id; Ok = $ok; Mensagem = $(if ($ok) { $tlogNota.OK } else { $tlogNota.ERRO }) }
             $i++
         }
         if (@($sel | Where-Object Cat -eq 'Limpeza').Count) { Add-UndoNote 'Arquivos apagados na limpeza não voltam (eram temporários e cache, o Windows recria o que precisar).' }
+        if ($Historico -and -not ($Global:UndoItems.Count + $Global:UndoNotes.Count)) { Add-UndoNote 'Este reparo não tem o que desfazer.' }
         if ($Global:UndoItems.Count -or $Global:UndoNotes.Count) {
             try {
                 New-Item -ItemType Directory -Path $Global:UndoDir -Force | Out-Null
@@ -1110,8 +1224,9 @@ $TaskLibrary = {
             } catch { Write-TLog "  não foi possível salvar o desfazer: $($_.Exception.Message)" 'WARN' }
         }
         $Global:UndoItems = $null
-        if ($OnProgress) { & $OnProgress 100 'Concluído' }
+        if ($OnProgress) { $null = & $OnProgress 100 'Concluído' }
         Write-TLog "==== Fim. Espaço liberado: $(Format-Size $Global:TotalFreed). Reinicie o PC para aplicar tudo. ====" 'STEP'
+        if ($PassThru) { $feitas }
     }
 
     function Get-UndoRuns {
@@ -1456,6 +1571,85 @@ $DiagLibrary = {
 }
 
 . $DiagLibrary
+# ---------------------------------------------------------------- correções
+# Precisa da biblioteca de tarefas e do motor já carregados. Fica num scriptblock para carregar também em outra thread.
+# "Resolvido" só sai quando um novo teste comprova (no SFC, o código de saída é o próprio teste).
+$CorrecaoLibrary = {
+    function New-Correcao {
+        param([string]$Id, [string]$Nome, [string]$Demora, [string]$Depois, [string]$Tarefa, [string]$Verificacao,
+              [switch]$Confirmar, [string]$Aviso, [string]$Proximo, [switch]$DaEmpresa)
+        if ($DaEmpresa -and $Global:IsDomain) { $Aviso = "$Aviso Em PC de empresa, essa configuração pode ser controlada pela TI.".Trim() }
+        [pscustomobject]@{
+            Id = $Id; Nome = $Nome; Confirmar = [bool]$Confirmar; Aviso = $Aviso; Demora = $Demora
+            Tipo = $(if ($Tarefa) { 'tarefa' } else { 'abrir' }); Tarefa = $Tarefa; Verificacao = $Verificacao
+            Depois = $Depois; Proximo = $Proximo
+        }
+    }
+
+    $Global:Correcoes = @(
+        New-Correcao -Id limpardns -Nome 'Limpar o cache de DNS' -Demora 'poucos segundos' -Tarefa dns -Verificacao internet -Depois testar `
+            -DaEmpresa -Proximo 'Reinicie o roteador e o computador e verifique de novo'
+        New-Correcao -Id netreset -Nome 'Resetar a rede' -Demora 'menos de 1 minuto, mais o reinício' -Tarefa netreset -Verificacao internet -Depois reiniciar `
+            -Confirmar -DaEmpresa -Aviso 'Precisa reiniciar. IP fixo e VPN podem precisar ser configurados de novo.' `
+            -Proximo 'Reinicie o computador e verifique de novo'
+        New-Correcao -Id iniciarsom -Nome 'Iniciar o serviço de som' -Demora 'poucos segundos' -Tarefa audiostart -Verificacao som -Depois testar `
+            -Proximo 'Reinicie o computador e confira a saída de som escolhida'
+        New-Correcao -Id printqueue -Nome 'Destravar a fila de impressão' -Demora 'menos de 1 minuto' -Tarefa printqueue -Verificacao impressora -Depois testar `
+            -Confirmar -Aviso 'Cancela todas as impressões que estão na fila.' `
+            -Proximo 'Confira se a impressora está ligada e conectada'
+        New-Correcao -Id wureset -Nome 'Consertar o Windows Update' -Demora 'alguns minutos' -Tarefa wureset -Verificacao atualizacoes -Depois faltatestar `
+            -Confirmar -DaEmpresa -Aviso 'O próximo Windows Update demora mais, porque ele reconstrói o histórico.' `
+            -Proximo 'Reinicie o computador e tente de novo'
+        New-Correcao -Id timesync -Nome 'Acertar o relógio' -Demora 'poucos segundos' -Tarefa timesync -Verificacao relogio -Depois testar `
+            -Confirmar:([bool]$Global:IsDomain) -DaEmpresa -Proximo 'Confira a data, a hora e o fuso nas Configurações do Windows'
+        New-Correcao -Id sfc -Nome 'Verificar arquivos do Windows' -Demora '10 a 30 minutos' -Tarefa sfc -Depois codigo `
+            -Confirmar -Aviso 'Leva de 10 a 30 minutos. Não desligue o computador.' `
+            -Proximo 'Rode o reparo da imagem do Windows (DISM) e depois o SFC de novo'
+        New-Correcao -Id limpar -Nome 'Liberar espaço' -Demora 'você escolhe o que limpar' -Depois aberto
+        New-Correcao -Id reiniciar -Nome 'Reiniciar o computador' -Demora 'alguns minutos' -Depois aberto `
+            -Confirmar -Aviso 'Salve o que estiver aberto antes de reiniciar.'
+        New-Correcao -Id abrirseguranca -Nome 'Abrir a Segurança do Windows' -Demora 'poucos segundos' -Depois aberto
+    )
+
+    # Quem chama é que pede a confirmação (Confirmar e Aviso). As correções de abrir não executam nada aqui.
+    # $Executar recebe ($tarefa, $nome) e devolve @{Id;Ok;Mensagem}; $Verificar recebe o id da verificação.
+    function Invoke-Correcao {
+        param(
+            [Parameter(Mandatory)][string]$Id,
+            [scriptblock]$Executar = { param($tarefa, $nome) Invoke-TTasks -Ids $tarefa -Label "Correção: $nome" -PassThru -Historico },
+            [scriptblock]$Verificar = { param($verificacao) Invoke-Verificacoes -Ids $verificacao }
+        )
+        $c = $Global:Correcoes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+        if (-not $c) { throw "Correção desconhecida: $Id" }
+        $fim = { param($resultado, $texto, $proximo) [pscustomobject]@{ Id = $c.Id; Resultado = $resultado; Texto = $texto; Proximo = $proximo } }
+
+        if ($c.Tipo -eq 'abrir') { return & $fim aberto $c.Nome $null }
+
+        # sem a confirmação de que a tarefa deu certo, não é sucesso nem vale testar
+        try { $feito = @(& $Executar $c.Tarefa $c.Nome) | Where-Object { $_.Id -eq $c.Tarefa } | Select-Object -Last 1 }
+        catch { $feito = @{ Ok = $false; Mensagem = $_.Exception.Message } }
+        if (-not $feito -or -not $feito.Ok) {
+            $porque = if ($feito.Mensagem) { $feito.Mensagem } else { 'o reparo não terminou' }
+            return & $fim naoresolveu "Não resolveu: $porque" $c.Proximo
+        }
+
+        switch ($c.Depois) {
+            'reiniciar'   { return & $fim reiniciar 'Aplicado. Falta reiniciar o computador' $c.Proximo }
+            'faltatestar' { return & $fim faltatestar 'Aplicado, falta testar' 'Procurar atualizações' }
+            'codigo'      { return & $fim resolvido 'Arquivos do Windows conferidos: nada ficou por consertar' $null }
+        }
+
+        try { $teste = @(& $Verificar $c.Verificacao) | Where-Object { $_.Id -eq $c.Verificacao } | Select-Object -Last 1 }
+        catch { $teste = $null }
+        switch ($teste.Estado) {
+            'certo' { & $fim resolvido "Resolvido: $($teste.Texto)" $null }
+            { $_ -in 'atencao', 'urgente' } { & $fim naoresolveu "Não resolveu: $($teste.Texto)" $c.Proximo }
+            default { & $fim faltatestar 'Aplicado, falta testar' 'Verifique de novo' }
+        }
+    }
+}
+
+. $CorrecaoLibrary
 # ---------------------------------------------------------------- modo linha de comando
 if ($List) {
     $modeCol = @{ n = 'Modos'; e = { $id = $_.Id; ($Global:Modes.Keys | Where-Object { $Global:Modes[$_].Ids -contains $id }) -join ',' } }
