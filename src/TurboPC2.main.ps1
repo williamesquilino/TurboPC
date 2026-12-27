@@ -1,10 +1,12 @@
 ﻿# [parte] Entrada da janela nova (2.0). Gere com: build.ps1 -Novo. Não substitui o TurboPC.ps1.
 # Uso:
-#   TurboPC2.ps1                  -> abre a prévia (dados de exemplo; não lê nem muda nada no PC)
-#   TurboPC2.ps1 -Foto <pasta>    -> salva PNG das telas, sem mostrar janela, e fecha
-#   TurboPC2.ps1 -Medir           -> mede o tempo até a janela aparecer (fora da área visível) e fecha
+#   TurboPC2.ps1                  -> Início e Reparar ligados ao PC (reparos só com administrador)
+#   TurboPC2.ps1 -Exemplo         -> prévia com as 9 telas e dados inventados; não lê nem muda nada no PC
+#   TurboPC2.ps1 -Foto <pasta>    -> salva PNG das telas, sem mostrar janela, e fecha (com ou sem -Exemplo)
+#   TurboPC2.ps1 -Medir           -> fora da área visível, mede o tempo até a janela aparecer e, sem -Exemplo,
+#                                    o maior intervalo sem resposta durante a verificação; depois fecha
 #Requires -Version 5.1
-param([string]$Foto, [switch]$Medir)
+param([string]$Foto, [switch]$Medir, [switch]$Exemplo)
 $ErrorActionPreference = 'Stop'
 
 #include telas/tema.ps1
@@ -21,6 +23,37 @@ $ErrorActionPreference = 'Stop'
 #include telas/tela-historico.ps1
 #include telas/tela-config.ps1
 #include telas/previa.ps1
+#include telas/ligacao.ps1
+
+$AppVersion = '2.0'
+
+# A biblioteca de tarefas consulta o PC ao carregar: fica guardada como texto e só as outras threads a rodam,
+# para a janela aparecer antes de qualquer leitura
+$BibliotecaCompleta = {
+#include biblioteca/base.ps1
+#include biblioteca/tarefas-limpeza.ps1
+#include biblioteca/tarefas-desempenho.ps1
+#include biblioteca/tarefas-privacidade.ps1
+#include biblioteca/tarefas-jogos.ps1
+#include biblioteca/tarefas-ajustes.ps1
+#include biblioteca/tarefas-reparo.ps1
+#include biblioteca/modos.ps1
+#include biblioteca/estado.ps1
+#include biblioteca/execucao.ps1
+#include interface/inicializacao.ps1
+}
+
+# o motor não consulta nada ao carregar
+#include diagnostico/base.ps1
+#include diagnostico/verificacoes-sistema.ps1
+#include diagnostico/verificacoes-rede-som.ps1
+#include diagnostico/verificacoes-saude.ps1
+#include diagnostico/lentidao-causas.ps1
+#include diagnostico/lentidao-coleta.ps1
+#include diagnostico/execucao.ps1
+#include diagnostico/correcoes.ps1
+#include diagnostico/reparo-completo.ps1
+#include diagnostico/relatorio.ps1
 
 $EstilosXaml = @'
 #include telas/estilos.xaml
@@ -74,9 +107,95 @@ function Update-Chaves($Elemento) {
     }
 }
 
+# Fotos e medida fora da tela: sem tomar o foco de quem está usando o PC
+function Set-ForaDaTela($Janela) {
+    $Janela.WindowStartupLocation = 'Manual'
+    $Janela.Left = -20000; $Janela.Top = -20000
+    $Janela.ShowActivated = $false; $Janela.ShowInTaskbar = $false
+}
+
+# Fotos de Início e Reparar com o que este PC responde. Só leitura.
+function Save-FotosReais([string]$Pasta) {
+    $null = New-Janela -SemMovimento
+    $fotografar = {
+        param($nome)
+        foreach ($tema in 'claro', 'escuro') {
+            Set-Tema $tema
+            Save-Foto (Join-Path $Pasta "$nome-$tema.png")
+            $sobra = [math]::Ceiling($UI.Conteudo.ExtentHeight - $UI.Conteudo.ViewportHeight)
+            if ($sobra -gt 0) { Save-Foto (Join-Path $Pasta "$nome-$tema-inteira.png") -Altura (640 + $sobra) }
+        }
+    }
+    & $fotografar 'inicio-ao-abrir'
+    Start-LeituraInicial
+    Start-Medidas
+    Wait-Janela { $Ligacao.Inicializacao -and $null -ne $Ligacao.Medidas.Memoria.Valor } 60
+    Show-Tela 'inicio'
+    & $fotografar 'inicio-lido'
+
+    Start-VerificacaoReal
+    Wait-Janela { $Ligacao.Trabalho.Feitos.Count -ge 2 -or -not (Test-Ocupado) } 90
+    & $fotografar 'reparar-verificando'
+    Wait-Janela { -not (Test-Ocupado) } 120
+    & $fotografar 'reparar'
+    Show-Tela 'inicio'
+    & $fotografar 'inicio'
+
+    Start-VerificacaoReal -Ids (Get-Sintomas | Where-Object { $_.Id -eq 'lento' }).Verificacoes -Sintoma
+    Wait-Janela { -not (Test-Ocupado) } 240
+    & $fotografar 'reparar-lento'
+    $Ligacao.Relogio.Stop()
+    foreach ($t in $Ligacao.Soltos) { $t.Controle.Cancelar = $true }
+}
+
+# Maior intervalo em que a janela ficou sem atender: um relógio na prioridade da entrada do usuário
+# marca o tempo entre uma batida e outra durante a verificação completa e a medição de lentidão
+function Measure-Resposta {
+    $m = @{ Maior = 0.0; Relogio = [Diagnostics.Stopwatch]::StartNew(); Batidas = 0 }
+    $t = New-Object Windows.Threading.DispatcherTimer ([Windows.Threading.DispatcherPriority]::Input)
+    $t.Interval = [TimeSpan]::FromMilliseconds(15)
+    $t.Tag = $m
+    $t.add_Tick({
+        $m = $this.Tag
+        $m.Maior = [math]::Max($m.Maior, $m.Relogio.Elapsed.TotalMilliseconds)
+        $m.Relogio.Restart(); $m.Batidas++
+    })
+    Wait-Janela { -not $Ligacao.Soltos.Count -or $null -ne $Ligacao.Inicializacao } 60
+    foreach ($passo in @(
+        @{ Nome = 'verificação completa'; Ids = $null },
+        @{ Nome = 'PC lento (mede por 1 minuto)'; Ids = (Get-Sintomas | Where-Object { $_.Id -eq 'lento' }).Verificacoes })) {
+        $m.Maior = 0.0; $m.Batidas = 0; $m.Relogio.Restart(); $t.Start()
+        $total = [Diagnostics.Stopwatch]::StartNew()
+        if ($passo.Ids) { Start-VerificacaoReal -Ids $passo.Ids -Sintoma } else { Start-VerificacaoReal }
+        Wait-Janela { -not (Test-Ocupado) } 240
+        $t.Stop()
+        $porEstado = @($Ligacao.Motores.Values | Group-Object Estado | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+        Write-Host ('{0}: {1:n1} s, maior intervalo sem resposta {2:n0} ms em {3} batidas ({4})' -f $passo.Nome, $total.Elapsed.TotalSeconds, $m.Maior, $m.Batidas, $porEstado)
+    }
+}
+
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Rode com: powershell -STA -File TurboPC2.ps1' }
 
-Register-TelasExemplo
+if ($Exemplo) { Register-TelasExemplo }
+else {
+    $log = $null
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($admin) {
+        $pastaLog = Join-Path $env:ProgramData 'TurboPC\logs'
+        New-Item -ItemType Directory -Path $pastaLog -Force | Out-Null
+        $log = Join-Path $pastaLog ('TurboPC_{0}_{1}.log' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
+    }
+    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+    Initialize-Ligacao -Motor $motor -Biblioteca $BibliotecaCompleta.ToString() -Admin $admin -Log $log
+    Register-TelasReais
+}
+
+if ($Foto -and -not $Exemplo) {
+    $pasta = (New-Item -ItemType Directory -Path $Foto -Force).FullName
+    Save-FotosReais $pasta
+    Get-ChildItem $pasta -Filter *.png | ForEach-Object FullName
+    return
+}
 
 if ($Foto) {
     $pasta = (New-Item -ItemType Directory -Path $Foto -Force).FullName
@@ -147,14 +266,15 @@ if ($Foto) {
 }
 
 $null = New-Janela
+if (-not $Exemplo) { Connect-Janela $App.Janela }
 if ($Medir) {
-    $App.Janela.WindowStartupLocation = 'Manual'
-    $App.Janela.Left = -20000; $App.Janela.Top = -20000
-    $App.Janela.ShowActivated = $false; $App.Janela.ShowInTaskbar = $false
+    Set-ForaDaTela $App.Janela
     $App.Janela.add_ContentRendered({
         $inicio = [Diagnostics.Process]::GetCurrentProcess().StartTime
         Write-Host ('Janela desenhada em {0:n0} ms desde o início do processo (modo leve: {1})' -f ((Get-Date) - $inicio).TotalMilliseconds, $App.Leve)
-        $App.Janela.Close()
+        # a medida roda depois que o desenho terminar, na própria fila da janela
+        [void]$App.Janela.Dispatcher.BeginInvoke([action]{ if (-not $Exemplo) { Measure-Resposta }; $App.Janela.Close() }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
     })
 }
+$ErrorActionPreference = 'Continue'
 [void]$App.Janela.ShowDialog()
