@@ -1,5 +1,5 @@
 ﻿# Testes do TurboPC, sem Pester. Uso: powershell -NoProfile -ExecutionPolicy Bypass -File testes\rodar.ps1
-# Carrega o motor de src\diagnostico na ordem do TurboPC.main.ps1 e roda todo testes\*.teste.ps1.
+# Carrega src\biblioteca e src\diagnostico na ordem do TurboPC.main.ps1 e roda todo testes\*.teste.ps1.
 # Sai com código 1 se algo falhar.
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path $PSScriptRoot -Parent
@@ -27,6 +27,15 @@ function Fechar([string]$Onde, $Erro) {
     Write-Host "FALHOU: ao carregar $Onde" -ForegroundColor Red
     Write-Host "        $($Erro.Exception.Message)"
 }
+
+# a biblioteca de tarefas também: carregar só consulta o PC, nenhuma tarefa roda
+try {
+    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC.main.ps1') -Encoding UTF8 |
+        Where-Object { $_ -match '^\s*#include\s+(biblioteca/\S+)\s*$' } |
+        ForEach-Object { Join-Path $raiz "src\$($Matches[1])" })
+    $biblioteca = ($partes | ForEach-Object { [IO.File]::ReadAllText($_, [Text.Encoding]::UTF8) }) -join "`r`n"
+    . ([scriptblock]::Create($biblioteca))
+} catch { Fechar 'a biblioteca de tarefas (src\biblioteca)' $_ }
 
 # as partes do motor abrem e fecham o mesmo scriptblock: só funcionam juntas
 try {
