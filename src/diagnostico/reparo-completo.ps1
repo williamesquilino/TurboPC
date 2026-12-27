@@ -41,7 +41,7 @@ $ReparoLibrary = {
             param($id, $fase, $etapa)
             if ($AoMudar) { try { $null = & $AoMudar $id $fase $etapa } catch { Write-Warning "AoMudar: $($_.Exception.Message)" } }
         }
-        $discoRuim = $false; $parado = $false; $reiniciar = $false; $avisoSaude = $false
+        $discoRuim = $false; $parado = $false; $reiniciar = $false; $avisoSaude = $false; $dismSemConfirmar = $false
 
         foreach ($id in $Global:EtapasReparo.Keys) {
             if (-not $discoRuim -and $Controle -and $Controle.Parar) { $parado = $true }
@@ -67,6 +67,14 @@ $ReparoLibrary = {
                     elseif ($r.Ok -and $r.Situacao -eq 'intacto') { $etapa.Estado = 'feito' }
                     else { $etapa.Estado = 'falhou' }
                     $etapa.Texto = if ($r.Mensagem) { $r.Mensagem } else { 'não deu para confirmar o resultado do SFC' }
+                }
+                elseif ($id -eq 'dism' -and $r.Ok) {
+                    $etapa.Texto = if ($r.Mensagem) { $r.Mensagem } else { 'Concluído' }
+                    if ($r.Situacao -eq 'consertou') { $etapa.Estado = 'consertou'; $reiniciar = $true }
+                    else {
+                        $etapa.Estado = 'feito'
+                        if ($r.Situacao -ne 'intacto') { $dismSemConfirmar = $true }
+                    }
                 }
                 elseif ($r.Ok) { $etapa.Estado = 'feito'; $etapa.Texto = 'Concluído' }
                 else { $etapa.Estado = 'falhou'; $etapa.Texto = if ($r.Mensagem) { $r.Mensagem } else { 'não terminou' } }
@@ -95,6 +103,10 @@ $ReparoLibrary = {
             } elseif ($reiniciar) {
                 $proximo += 'Reinicie o PC para terminar o conserto.'
                 'reiniciar'
+            } elseif ($dismSemConfirmar) {
+                # sem saber o que o DISM fez não dá para dizer "nada errado"
+                $proximo += 'Não deu para confirmar o resultado do DISM: veja o CBS.log ou rode o reparo de novo.'
+                'naoconsertou'
             } elseif ($consertou) { 'consertado' }
             else {
                 $proximo += 'Se o problema continuar, a causa é outra: veja memória, temperatura e drivers.'
