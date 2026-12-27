@@ -12,6 +12,8 @@
       TurboPC.ps1 -Auto -Perfil Jogos   (Recomendado, Escritorio, Jogos, Maximo, Gpu)
       TurboPC.ps1 -Auto -Tasks temp,dns,visualfx
       TurboPC.ps1 -List            -> lista os IDs das tarefas
+      TurboPC.ps1 -Verificar [-Saida relatorio.html]   -> só verifica e salva o relatório
+                                      (sai com 0 = tudo certo, 1 = há problema, 2 = algo não verificado)
       -NoRestorePoint              -> não cria ponto de restauração
 #>
 param(
@@ -20,6 +22,8 @@ param(
     [switch]$List,
     [switch]$NoRestorePoint,
     [switch]$NoPause,
+    [switch]$Verificar,
+    [string]$Saida,
     [ValidateSet('Recomendado','Escritorio','Jogos','Maximo','Gpu')][string]$Perfil = 'Recomendado'
 )
 
