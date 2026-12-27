@@ -910,3 +910,58 @@ Teste 'ponto de restauracao pede confirmacao e nao cria sem administrador' {
     Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
 }
 
+# ------------------------------------------------------------ atualização no .exe
+
+$lancamento = { param($sync, $Repo) $sync.UpdateInfo = [pscustomobject]@{ Version = '9.0'; Url = 'https://exemplo.invalid/versao'; Notes = 'Coisas novas'
+    Assets = @([pscustomobject]@{ Name = 'TurboPC.exe'; Url = 'https://exemplo.invalid/TurboPC.exe'; Digest = '' }) } }
+function New-PastaDoExe {
+    $pasta = Join-Path $env:TEMP "tpc2-exe-$PID"; Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue
+    $null = New-Item -ItemType Directory $pasta
+    Set-Content (Join-Path $pasta 'TurboPC.exe') 'velho'
+    $pasta
+}
+Teste 'no exe a atualizacao avisa, confirma, troca o arquivo e abre de novo' {
+    $pasta = New-PastaDoExe
+    try {
+        New-JanelaDeConfig
+        $Ligacao.Exe = Join-Path $pasta 'TurboPC.exe'; $Ligacao.Procurador = $lancamento
+        $Ligacao.Baixar = { param($url, $destino) Set-Content -LiteralPath $destino 'novo' }
+        Start-ProcuraDeAtualizacao -AoAbrir
+        Wait-Ate { $App.Confirmacao }
+        Verdade (((Get-Textos $UI.Camada) -join ' ') -like '*Coisas novas*')
+        Igual 'velho' (Get-Content $Ligacao.Exe)
+        Push-Botao (Get-PorNome 'Atualizar' $UI.Camada)
+        Wait-Trabalho
+        Igual 'novo' (Get-Content $Ligacao.Exe)
+        Igual 'velho' (Get-Content "$($Ligacao.Exe).old")
+        Igual $Ligacao.Exe ($abertos -join ',')
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'download que falha deixa o exe atual e avisa' {
+    $pasta = New-PastaDoExe
+    try {
+        New-JanelaDeConfig
+        $Ligacao.Exe = Join-Path $pasta 'TurboPC.exe'; $Ligacao.Procurador = $lancamento
+        $Ligacao.Baixar = { throw 'sem internet' }
+        Start-ProcuraDeAtualizacao; Wait-Ate { $App.Confirmacao }
+        Push-Botao (Get-PorNome 'Atualizar' $UI.Camada); Wait-Trabalho
+        Igual 'velho' (Get-Content $Ligacao.Exe)
+        Verdade ((Get-Textos $UI.Camada) -contains 'A atualização não foi feita')
+        Igual 0 $abertos.Count
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'arquivo diferente do publicado nao e trocado' {
+    $pasta = New-PastaDoExe
+    try {
+        $info = @{ Assets = @([pscustomobject]@{ Name = 'TurboPC.exe'; Url = 'x'; Digest = 'sha256:' + ('0' * 64) }) }
+        $r = Update-Executaveis -Info $info -Alvos @(Get-AlvosDaAtualizacao $info $pasta) -Baixar { param($u, $d) Set-Content -LiteralPath $d 'outro' }
+        Igual $false $r.Ok
+        Igual 'velho' (Get-Content (Join-Path $pasta 'TurboPC.exe'))
+        Verdade (-not (Test-Path (Join-Path $pasta 'TurboPC.exe.new')))
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'telas e dados nao dependem de $PSScriptRoot, $PSCommandPath nem escrevem no console' {
+    $src = Split-Path $raizTelas
+    Igual '' (@(Get-ChildItem (Join-Path $src 'telas'), (Join-Path $src 'dados') -Filter *.ps1 | Select-String -Pattern '\$PSScriptRoot|\$PSCommandPath|Write-Host|Write-Warning' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ' ')
+}
+

@@ -594,12 +594,13 @@ function Confirm-Ponto {
     }
 }
 
-# A consulta é a mesma da 1.x; aqui só se avisa e abre a página, sem trocar arquivo nenhum
-function Start-ProcuraDeAtualizacao {
+# A consulta e a troca do .exe são as da 1.x; o aviso e a confirmação são desta janela.
+# -AoAbrir: a conferência de quando o programa abre, calada quando não há nada novo.
+function Start-ProcuraDeAtualizacao([switch]$AoAbrir) {
     if ($Ligacao.Procurando) { return }
     $Ligacao.Procurando = $true
     $p = @{ Trabalhador = $Ligacao.Procurador.ToString(); Repo = $UpdateRepo }
-    $null = Start-Trabalho -Tipo leitura -Solto -Limite 40 -P $p -Corpo {
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite 40 -P $p -Contexto @{ Calada = [bool]$AoAbrir } -Corpo {
         param($P, $Recados, $Controle)
         $null = & ([scriptblock]::Create($P.Trabalhador)) $Controle $P.Repo
         @{ Info = $Controle.UpdateInfo; Erro = $Controle.UpdateError }
@@ -609,11 +610,45 @@ function Start-ProcuraDeAtualizacao {
         if ($App.Confirmacao) { return }
         $nova = $false
         try { $nova = [version]$fim.Info.Version -gt [version]$AppVersion } catch {}
-        if ($nova) {
-            Show-Confirmacao -Titulo "Versão $($fim.Info.Version) disponível" -Texto 'Abra a página para baixar.' -Acao 'Abrir a página' -Argumento $fim.Info.Url -AoConfirmar { param($url) & $Ligacao.Abrir $url }
-        }
+        if ($nova) { Confirm-Atualizacao $fim.Info }
+        elseif ($t.Contexto.Calada) { return }
         elseif ($fim.Info) { Show-Aviso 'Atualização' "Você já está na versão mais nova ($AppVersion)." }
         else { Show-Aviso 'Atualização' 'Não deu para procurar agora. Confira a internet.' }
+    }
+}
+
+function Confirm-Atualizacao($Info) {
+    $alvos = @(if ($Ligacao.Exe) { Get-AlvosDaAtualizacao $Info (Split-Path $Ligacao.Exe) })
+    $titulo = "Versão $($Info.Version) disponível"
+    # rodando pelo .ps1, ou com o arquivo renomeado, não há o que trocar: abre a página
+    if (-not $alvos) {
+        Show-Confirmacao -Titulo $titulo -Texto 'Abra a página para baixar.' -Acao 'Abrir a página' -Argumento $Info.Url -AoConfirmar { param($url) & $Ligacao.Abrir $url }
+        return
+    }
+    $notas = ("$($Info.Notes)" -replace '\r', '').Trim()
+    if ($notas.Length -gt 700) { $notas = $notas.Substring(0, 700) + '…' }
+    $texto = "Você tem a $AppVersion. O TurboPC baixa a nova, fecha e abre de novo sozinho."
+    if ($notas) { $texto += "`n`nO que mudou:`n$notas" }
+    Show-Confirmacao -Titulo $titulo -Texto $texto -Acao 'Atualizar' -Argumento @{ Info = $Info; Alvos = $alvos } -AoConfirmar {
+        param($c) Start-AtualizacaoReal $c.Info $c.Alvos
+    }
+}
+
+function Start-AtualizacaoReal($Info, $Alvos) {
+    $p = @{ Trocar = ${function:Update-Executaveis}.ToString(); Info = $Info; Alvos = @($Alvos); Baixar = "$($Ligacao.Baixar)" }
+    Show-Aviso 'Atualizando' 'Baixando a versão nova. O TurboPC abre de novo quando terminar.'
+    $null = Start-Trabalho -Tipo atualizacao -P $p -Corpo {
+        param($P)
+        $mais = @{}
+        if ($P.Baixar) { $mais.Baixar = [scriptblock]::Create($P.Baixar) }
+        & ([scriptblock]::Create($P.Trocar)) -Info $P.Info -Alvos $P.Alvos @mais
+    } -AoFim {
+        param($t, $fim, $erro)
+        if ($erro) { $fim = @{ Ok = $false; Texto = $erro } }
+        Close-Confirmacao
+        if (-not $fim.Ok) { Show-Aviso 'A atualização não foi feita' "$($fim.Texto)`n`nO TurboPC continua na versão atual."; return }
+        try { & $Ligacao.Abrir $Ligacao.Exe; $App.Janela.Close() }
+        catch { Show-Aviso 'Atualizado' 'Feche o TurboPC e abra de novo.' }
     }
 }
 

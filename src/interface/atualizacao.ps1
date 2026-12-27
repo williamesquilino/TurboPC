@@ -51,6 +51,39 @@ function Complete-UpdateCheck {
     }
 }
 
+# Os .exe desta pasta que a release também publica
+function Get-AlvosDaAtualizacao($Info, [string]$Pasta) {
+    @(Get-ChildItem -LiteralPath $Pasta -Filter 'TurboPC*.exe' -ErrorAction SilentlyContinue | Where-Object { @($Info.Assets.Name) -contains $_.Name })
+}
+
+# Baixa, confere o SHA-256 e troca os arquivos, sem tocar em tela nenhuma. Falhou: os atuais continuam.
+function Update-Executaveis {
+    param($Info, [object[]]$Alvos,
+          [scriptblock]$Baixar = { param($url, $destino) Invoke-WebRequest -Uri $url -OutFile $destino -UseBasicParsing -TimeoutSec 120 -Headers @{ 'User-Agent' = 'TurboPC' } })
+    $done = @()
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        foreach ($t in $Alvos) {
+            $a = $Info.Assets | Where-Object Name -eq $t.Name | Select-Object -First 1
+            $new = "$($t.FullName).new"
+            $null = & $Baixar $a.Url $new
+            if ($a.Digest -match '^sha256:([0-9a-fA-F]{64})$' -and (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $Matches[1].ToUpper()) {
+                throw "o arquivo $($t.Name) chegou diferente do publicado (SHA-256 não confere)"
+            }
+            $done += $t
+        }
+        foreach ($t in $done) {
+            Remove-Item -LiteralPath "$($t.FullName).old" -Force -ErrorAction SilentlyContinue
+            Rename-Item -LiteralPath $t.FullName -NewName "$($t.Name).old" -ErrorAction Stop
+            Rename-Item -LiteralPath "$($t.FullName).new" -NewName $t.Name -ErrorAction Stop
+        }
+        @{ Ok = $true; Trocados = $done.Count }
+    } catch {
+        foreach ($t in $Alvos) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
+        @{ Ok = $false; Texto = $_.Exception.Message }
+    }
+}
+
 # Baixa os .exe novos (conferindo o SHA-256 publicado pelo GitHub), troca os atuais e reinicia.
 # O Windows deixa renomear um .exe em uso: o atual vira .old e é apagado na próxima abertura.
 function Install-Update($Info) {
@@ -59,38 +92,20 @@ function Install-Update($Info) {
         Start-Process $Info.Url
         return
     }
-    $dir = Split-Path $ExePath
-    $targets = @(Get-ChildItem -LiteralPath $dir -Filter 'TurboPC*.exe' -ErrorAction SilentlyContinue | Where-Object { @($Info.Assets.Name) -contains $_.Name })
+    $targets = @(Get-AlvosDaAtualizacao $Info (Split-Path $ExePath))
     if (-not $targets) { Start-Process $Info.Url; return }
     $notes = ($Info.Notes -replace '\r', '').Trim()
     if ($notes.Length -gt 700) { $notes = $notes.Substring(0, 700) + '...' }
     $msg = "Versão nova do TurboPC: v$($Info.Version) (você tem a v$AppVersion).$(if ($notes) { "`n`nO que mudou:`n$notes" })`n`nAtualizar agora? O TurboPC fecha e abre de novo sozinho."
     if ((Show-Msg $msg 'YesNo' 'Question') -ne 'Yes') { return }
     $ui.StatusText.Text = 'Baixando a atualização...'
-    $done = @()
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        foreach ($t in $targets) {
-            $a = $Info.Assets | Where-Object Name -eq $t.Name | Select-Object -First 1
-            $new = "$($t.FullName).new"
-            Invoke-WebRequest -Uri $a.Url -OutFile $new -UseBasicParsing -TimeoutSec 120 -Headers @{ 'User-Agent' = 'TurboPC' }
-            if ($a.Digest -match '^sha256:([0-9a-fA-F]{64})$' -and (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $Matches[1].ToUpper()) {
-                throw "o arquivo $($t.Name) chegou diferente do publicado (SHA-256 não confere)"
-            }
-            $done += $t
-        }
-        foreach ($t in $done) {
-            Remove-Item -LiteralPath "$($t.FullName).old" -Force -ErrorAction SilentlyContinue
-            Rename-Item -LiteralPath $t.FullName -NewName "$($t.Name).old"
-            Rename-Item -LiteralPath "$($t.FullName).new" -NewName $t.Name
-        }
-    } catch {
-        foreach ($t in $targets) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
-        Show-Msg "A atualização não foi feita: $($_.Exception.Message)`n`nO TurboPC continua na versão atual." 'OK' 'Warning' | Out-Null
+    $r = Update-Executaveis $Info $targets
+    if (-not $r.Ok) {
+        Show-Msg "A atualização não foi feita: $($r.Texto)`n`nO TurboPC continua na versão atual." 'OK' 'Warning' | Out-Null
         $ui.StatusText.Text = 'Atualização não concluída.'
         return
     }
-    Write-TLog "Atualizado para a v$($Info.Version) ($($done.Count) arquivo(s))" 'OK'
+    Write-TLog "Atualizado para a v$($Info.Version) ($($r.Trocados) arquivo(s))" 'OK'
     Start-Process -FilePath $ExePath
     $window.Close()
 }

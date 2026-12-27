@@ -26,6 +26,9 @@ function Initialize-Ligacao {
     $Ligacao.Instalador = $appWorker
     $Ligacao.Aba = 0
     $Ligacao.Procurador = $updateWorker
+    # só quando é o .exe há arquivo para trocar (não depende do cabeçalho da 1.x)
+    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $Ligacao.Exe = if ($exe -notmatch '\\(powershell|pwsh|powershell_ise)\.exe$') { $exe }
     $Ligacao.PastaLeitor = $Global:PastaLeitor
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -97,6 +100,12 @@ function Open-Trabalho($T) {
 
 function Test-Ocupado { [bool]($Ligacao.Trabalho -or $Ligacao.Fila.Count) }
 
+# falha nossa vai para o registro: no .exe sem console, um aviso do PowerShell viraria caixa de mensagem
+function Write-Falha([string]$Texto) {
+    Write-Debug $Texto
+    if ($Ligacao.Log) { try { Add-Content -LiteralPath $Ligacao.Log -Value "[$(Get-Date -Format 'HH:mm:ss')] ERRO $Texto" -Encoding UTF8 } catch {} }
+}
+
 # chamado pelo relógio, na thread da janela
 function Step-Trabalhos {
     foreach ($t in @($Ligacao.Trabalho) + @($Ligacao.Soltos)) {
@@ -108,16 +117,16 @@ function Step-Trabalhos {
             if ($recado.ContainsKey('Fim')) { $t.Fim = $recado.Fim }
             elseif ($recado.ContainsKey('Erro')) { $t.Erro = $recado.Erro }
             else {
-                try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Warning "recado de $($t.Tipo): $($_.Exception.Message)" }
+                try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Falha "recado de $($t.Tipo): $($_.Exception.Message)" }
             }
         }
-        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Warning "passo de $($t.Tipo): $($_.Exception.Message)" }
+        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Falha "passo de $($t.Tipo): $($_.Exception.Message)" }
         if (-not $terminou) {
             # leitura presa no Windows não dá para interromper: larga a thread e diz que não respondeu
             if ($t.Limite -and $Ligacao.Soltos.Contains($t) -and ((Get-Date) - $t.Inicio).TotalSeconds -gt $t.Limite) {
                 $Ligacao.Soltos.Remove($t)
                 [void]$t.Ps.BeginStop($null, $null)
-                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Falha "fim de $($t.Tipo): $($_.Exception.Message)" }
             }
             continue
         }
@@ -132,7 +141,7 @@ function Step-Trabalhos {
                 Open-Trabalho $Ligacao.Trabalho
             }
         }
-        try { if ($t.AoFim) { & $t.AoFim $t $fim $erro } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+        try { if ($t.AoFim) { & $t.AoFim $t $fim $erro } } catch { Write-Falha "fim de $($t.Tipo): $($_.Exception.Message)" }
         # quem esperava a vez e tem tela de andamento aparece agora
         if ($t.Tipo -ne 'leitura' -and $Ligacao.Trabalho.Tipo -in 'verificar', 'reparo') { Update-Tela }
     }
@@ -591,10 +600,16 @@ function Register-TelasReais {
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo
 function Connect-Janela($Janela) {
-    $Janela.add_ContentRendered({ Start-LeituraInicial; Start-Medidas })
+    $Janela.add_ContentRendered({
+        Start-LeituraInicial; Start-Medidas
+        if ($Ligacao.Exe) {
+            Remove-Item -Path (Join-Path (Split-Path $Ligacao.Exe) 'TurboPC*.exe.old') -Force -ErrorAction SilentlyContinue
+            Start-ProcuraDeAtualizacao -AoAbrir
+        }
+    })
     $Janela.add_Closing({
         param($s, $e)
-        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto' -and -not $Ligacao.Fechar) {
+        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto', 'atualizacao' -and -not $Ligacao.Fechar) {
             $e.Cancel = $true
             Show-Confirmacao -Titulo 'Fechar no meio?' -Texto 'Uma mudança está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
                 $Ligacao.Fechar = $true; $App.Janela.Close()
