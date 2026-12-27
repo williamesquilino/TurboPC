@@ -391,15 +391,33 @@ Teste 'temperatura sem o processador nao leva marca de certo e diz o que faltou'
     Start-VerificacaoReal; Wait-Trabalho
     Assert-Texto 'Temperatura', 'Processador não medido'
     Igual 1 @(Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.FrameworkElement] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq 'Sem problema' }).Count
-    Verdade (-not (Get-PorNome 'Medir o processador'))
 }
-Teste 'o botao do leitor de temperatura so aparece com a acao injetada' {
-    $null = New-JanelaLigada $temperaturaSemCpu
-    $Ligacao.AtivarTemperatura = { $script:ativou = $true }
-    $script:ativou = $false
+Teste 'medir processador pede confirmacao, instala fora da janela e confere de novo' {
+    $env:TPC2_LEITOR = Join-Path $env:TEMP "tpc2-leitor-$PID"; Remove-Item $env:TPC2_LEITOR -ErrorAction SilentlyContinue
+    $falso = "function Install-LeitorTemperatura { param([switch]`$Confirmado) Set-Content -LiteralPath `$env:TPC2_LEITOR -Value `"`$Confirmado`"; @{ Ok = `$true; Texto = 'Leitor instalado' } }"
+    $null = New-JanelaLigada "$temperaturaSemCpu`r`n$falso"
     Start-VerificacaoReal; Wait-Trabalho
-    Push-Botao (Get-PorNome 'Medir o processador')
-    Verdade $script:ativou
+    Push-Botao (Get-PorNome 'Medir processador')
+    Verdade ((Get-Textos $UI.Camada) -contains $Global:TextoLeitor)
+    Verdade (-not (Test-Path $env:TPC2_LEITOR))
+    Push-Botao (Get-PorNome 'Instalar' $UI.Camada)
+    Wait-Trabalho
+    Igual 'True' (Get-Content $env:TPC2_LEITOR)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Leitor instalado')
+    Remove-Item $env:TPC2_LEITOR -ErrorAction SilentlyContinue
+}
+Teste 'com o leitor ja instalado nao ha botao de medir' {
+    $trocas = $temperaturaSemCpu.Replace('Processador = $null', 'Processador = $null; PrecisaDriver = $false')
+    $null = New-JanelaLigada $trocas
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Processador não medido'
+    Verdade (-not (Get-PorNome 'Medir processador'))
+}
+Teste 'sem administrador o leitor nao e instalado' {
+    $null = New-JanelaLigada $temperaturaSemCpu -SemAdmin
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Medir processador')
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
 }
 
 # ------------------------------------------------------------ inicialização, relatório, limpar, medidores

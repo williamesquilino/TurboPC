@@ -141,8 +141,8 @@ function New-TelaReparar([hashtable]$Dados) {
             # temperatura só de placa e disco não leva o certo: o processador ficou sem medir
             if ($r.Id -eq 'temperatura' -and $r.Dados -and $null -eq $r.Dados.Processador) {
                 $medir = $null
-                if ($Dados.Acoes.AtivarTemperatura) {
-                    $medir = New-Botao 'Medir o processador'
+                if ($Dados.Acoes.AtivarTemperatura -and $r.Dados.PrecisaDriver -ne $false) {
+                    $medir = New-Botao 'Medir processador'
                     $medir.Tag = $Dados
                     $medir.add_Click({ Invoke-Acao $this.Tag 'AtivarTemperatura' })
                 }

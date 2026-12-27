@@ -489,6 +489,19 @@ function Start-InicializacaoReal($Item, [bool]$Ligar, $Chave) {
     }
 }
 
+# o texto do que será instalado é o do motor; nada acontece sem o "Instalar"
+function Confirm-LeitorReal {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Medir o processador?' -Texto $Global:TextoLeitor -Acao 'Instalar' -AoConfirmar {
+        $null = Start-Trabalho -Tipo leitor -Corpo { Install-LeitorTemperatura -Confirmado } -AoFim {
+            param($t, $fim, $erro)
+            if ($erro) { $fim = @{ Ok = $false; Texto = "Não deu para instalar o leitor: $erro" } }
+            if ($fim.Ok) { Start-VerificacaoReal -Ids temperatura }
+            Show-Aviso 'Leitor de temperatura' $fim.Texto
+        }
+    }
+}
+
 function Get-AcoesReais {
     $acoes = @{
         Verificar = { Start-VerificacaoReal }
@@ -500,9 +513,8 @@ function Get-AcoesReais {
         Executar = { param($item, $botao) Start-FerramentaReal $item $botao }
         SalvarRelatorio = { Save-RelatorioReal }
         AlternarInicializacao = { param($item, $ligar, $chave) Start-InicializacaoReal $item $ligar $chave }
+        AtivarTemperatura = { Confirm-LeitorReal }
     }
-    # o leitor de temperatura do processador entra por aqui; sem ele, não há botão
-    if ($Ligacao.AtivarTemperatura) { $acoes.AtivarTemperatura = { & $Ligacao.AtivarTemperatura } }
     $acoes
 }
 
@@ -557,7 +569,7 @@ function Connect-Janela($Janela) {
     $Janela.add_ContentRendered({ Start-LeituraInicial; Start-Medidas })
     $Janela.add_Closing({
         param($s, $e)
-        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta' -and -not $Ligacao.Fechar) {
+        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor' -and -not $Ligacao.Fechar) {
             $e.Cancel = $true
             Show-Confirmacao -Titulo 'Fechar no meio do reparo?' -Texto 'Um reparo está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
                 $Ligacao.Fechar = $true; $App.Janela.Close()
