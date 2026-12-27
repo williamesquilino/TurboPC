@@ -4,39 +4,183 @@
 $TaskLibrary = {
 
     $Global:TotalFreed = [int64]0
-    $Global:IsLaptop   = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
-    $gpuNames = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' '
-    $Global:HasNvidia  = $gpuNames -match 'NVIDIA'
-    $Global:HasAmd     = $gpuNames -match 'AMD|Radeon'
-    $Global:IsDomain   = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain
+
+    # ---- consultas na carga, com limite de tempo
+    # Num PC com o WMI parado, uma consulta CIM sem limite prende a carga. A primeira que estourar faz as outras nem
+    # tentarem; aí valem as fontes sem CIM.
+    $Global:CimMudo = $false
+    function Invoke-CimComLimite {
+        param([scriptblock]$Consulta, $Argumento, [double]$Segundos = 10)
+        if ($Global:CimMudo) { return @{ Ok = $false } }
+        if (-not $Global:CimSessao) { $Global:CimSessao = [runspacefactory]::CreateRunspace(); $Global:CimSessao.Open() }
+        $ps = [powershell]::Create()
+        $ps.Runspace = $Global:CimSessao
+        [void]$ps.AddScript($Consulta.ToString()).AddArgument($Argumento)
+        $h = $ps.BeginInvoke()
+        if (-not $h.AsyncWaitHandle.WaitOne([int](1000 * $Segundos))) {
+            [void]$ps.BeginStop($null, $null)
+            $Global:CimSessao = $null
+            $Global:CimMudo = $true
+            return @{ Ok = $false }
+        }
+        try {
+            $d = $ps.EndInvoke($h)
+            @{ Ok = $true; Dados = $(if ($d.Count) { $d[0] }) }
+        } catch { @{ Ok = $false } }
+        finally { $ps.Dispose() }
+    }
+
+    # as mesmas respostas sem passar pelo WMI. Quem não sabe responder lança erro.
+    function Add-TipoSemCim {
+        if ('TurboPC.SemCim' -as [type]) { return }
+        Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace TurboPC {
+    public static class SemCim {
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)] static extern int NetGetJoinInformation(string server, out IntPtr name, out int status);
+        [DllImport("netapi32.dll")] static extern int NetApiBufferFree(IntPtr buffer);
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int info, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct Tela {
+            public int cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Nome;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Texto;
+            public int Estado;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Id;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Chave;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string device, uint i, ref Tela tela, uint flags);
+        public static int Juncao() {
+            IntPtr nome; int estado;
+            int erro = NetGetJoinInformation(null, out nome, out estado);
+            if (erro != 0) throw new System.ComponentModel.Win32Exception(erro);
+            NetApiBufferFree(nome);
+            return estado;
+        }
+        public static string DaSessao(int sessao, int info) {
+            IntPtr buffer; int bytes;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, sessao, info, out buffer, out bytes)) throw new System.ComponentModel.Win32Exception();
+            try { return Marshal.PtrToStringUni(buffer); } finally { WTSFreeMemory(buffer); }
+        }
+        public static string[] Placas() {
+            List<string> nomes = new List<string>();
+            Tela t = new Tela(); t.cb = Marshal.SizeOf(typeof(Tela));
+            for (uint i = 0; EnumDisplayDevicesW(null, i, ref t, 0); i++) { if (!nomes.Contains(t.Texto)) nomes.Add(t.Texto); }
+            return nomes.ToArray();
+        }
+    }
+}
+"@
+    }
+    function Get-FontesSemCim {
+        @{
+            Bateria = {
+                Add-Type -AssemblyName System.Windows.Forms
+                $s = [int][System.Windows.Forms.SystemInformation]::PowerStatus.BatteryChargeStatus
+                if ($s -eq 255) { throw 'estado da bateria desconhecido' }
+                -not ($s -band 128)
+            }
+            Video = { Add-TipoSemCim; [TurboPC.SemCim]::Placas() -join ' ' }
+            Dominio = {
+                Add-TipoSemCim
+                $estado = [TurboPC.SemCim]::Juncao()
+                if ($estado -eq 0) { throw 'junção desconhecida' }
+                $estado -eq 3
+            }
+            # quem está na sessão em que o programa roda (a senha de admin do técnico não muda a sessão)
+            Usuario = {
+                Add-TipoSemCim
+                $sessao = (Get-Process -Id $PID).SessionId
+                $nome = [TurboPC.SemCim]::DaSessao($sessao, 5)
+                if (-not $nome) {
+                    if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { throw 'há alguém logado em outra sessão' }
+                    return
+                }
+                $completo = "$([TurboPC.SemCim]::DaSessao($sessao, 7))\$nome"
+                $sid = (New-Object Security.Principal.NTAccount $completo).Translate([Security.Principal.SecurityIdentifier]).Value
+                [pscustomobject]@{ Name = $completo; Sid = $sid }
+            }
+            Perfil = {
+                param($sid)
+                [Environment]::ExpandEnvironmentVariables((Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath)
+            }
+        }
+    }
 
     # ---- usuário logado x conta que executa
     # Em PC de empresa o técnico digita a senha de admin dele: o app roda como o técnico, mas os ajustes "de usuário"
     # (HKCU) têm que ir para quem está logado na tela. Resolve-UserPath troca HKCU:\ pelo registro dessa pessoa.
-    function Get-SessionUser {
-        $console = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName   # DOMINIO\usuario na tela
-        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
-            $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
-            if (-not $o -or -not $o.User) { continue }
-            $full = "$($o.Domain)\$($o.User)"
-            if ($console -and $full -ne $console) { continue }
-            $sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
-            if ($sid) { return [pscustomobject]@{ Name = $full; Sid = $sid } }
+    # Se não der para saber quem é, nenhum ajuste de usuário é feito.
+    function Get-DadosDoPc {
+        param(
+            [scriptblock]$Cim = { param($consulta, $argumento) Invoke-CimComLimite $consulta $argumento },
+            [hashtable]$SemCim = (Get-FontesSemCim),
+            [scriptblock]$RegistroCarregado = { param($sid) Test-Path "Registry::HKEY_USERS\$sid" }
+        )
+        function Perguntar([scriptblock]$consulta, $argumento, [string]$fonte, $seNaoDer) {
+            $r = & $Cim $consulta $argumento
+            if ($r.Ok) { return $r.Dados }
+            try { & $SemCim[$fonte] $argumento } catch { $seNaoDer }
         }
-        $null
+        $d = @{ SessionUser = $null; UserHive = $null; UsuarioDesconhecido = $false; TargetProfile = $env:USERPROFILE }
+        # na dúvida, o lado cauteloso: notebook (não força energia) e domínio
+        $d.IsLaptop = [bool](Perguntar { [bool](Get-CimInstance Win32_Battery -ErrorAction Stop) } $null Bateria $true)
+        $placas = "$(Perguntar { (Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object Name) -join ' ' } $null Video '')"
+        $d.HasNvidia = $placas -match 'NVIDIA'
+        $d.HasAmd = $placas -match 'AMD|Radeon'
+        $d.IsDomain = [bool](Perguntar { [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } $null Dominio $true)
+
+        $r = & $Cim {
+            $console = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName   # DOMINIO\usuario na tela
+            $janelas = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)
+            foreach ($p in $janelas) {
+                $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
+                if (-not $o -or -not $o.User) { continue }
+                $full = "$($o.Domain)\$($o.User)"
+                if ($console -and $full -ne $console) { continue }
+                $sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
+                if ($sid) { return @{ Usuario = [pscustomobject]@{ Name = $full; Sid = $sid }; HaAlguem = $true } }
+            }
+            @{ Usuario = $null; HaAlguem = [bool]($console -or $janelas.Count) }
+        } $null
+        if ($r.Ok -and $r.Dados.Usuario) { $d.SessionUser = $r.Dados.Usuario }
+        elseif (-not ($r.Ok -and -not $r.Dados.HaAlguem)) {
+            try {
+                $d.SessionUser = & $SemCim.Usuario
+                # o WMI viu alguém e a outra fonte não achou ninguém: não se sabe quem é
+                if (-not $d.SessionUser -and $r.Ok) { $d.UsuarioDesconhecido = $true }
+            } catch { $d.UsuarioDesconhecido = $true }
+        }
+
+        $sid = $d.SessionUser.Sid
+        if ($sid -and $sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+            if (& $RegistroCarregado $sid) {
+                $d.UserHive = $sid
+                $perfil = Perguntar { param($s) (Get-CimInstance Win32_UserProfile -Filter "SID='$s'" -ErrorAction Stop).LocalPath } $sid Perfil $null
+                if ($perfil) { $d.TargetProfile = $perfil }
+            } else { $d.UsuarioDesconhecido = $true }
+        }
+        $d
     }
-    $Global:RunAs       = "$env:USERDOMAIN\$env:USERNAME"
-    $Global:SessionUser = Get-SessionUser
-    $Global:UserHive    = $null
-    if ($Global:SessionUser -and $Global:SessionUser.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -and
-        (Test-Path "Registry::HKEY_USERS\$($Global:SessionUser.Sid)")) {
-        $Global:UserHive = $Global:SessionUser.Sid
+
+    $dadosDoPc = Get-DadosDoPc
+    if ($Global:CimSessao) { $Global:CimSessao.Dispose(); $Global:CimSessao = $null }
+    foreach ($nome in 'IsLaptop', 'HasNvidia', 'HasAmd', 'IsDomain', 'SessionUser', 'UserHive', 'UsuarioDesconhecido', 'TargetProfile') {
+        Set-Variable -Name $nome -Value $dadosDoPc[$nome] -Scope Global
     }
-    $Global:TargetUser    = if ($Global:SessionUser) { $Global:SessionUser.Name } else { $Global:RunAs }
-    $Global:TargetProfile = if ($Global:UserHive) { (Get-CimInstance Win32_UserProfile -Filter "SID='$($Global:UserHive)'" -ErrorAction SilentlyContinue).LocalPath } else { $env:USERPROFILE }
-    if (-not $Global:TargetProfile) { $Global:TargetProfile = $env:USERPROFILE }
+    $Global:RunAs      = "$env:USERDOMAIN\$env:USERNAME"
+    $Global:TargetUser = if ($Global:UsuarioDesconhecido) { 'usuário não identificado' } elseif ($Global:SessionUser) { $Global:SessionUser.Name } else { $Global:RunAs }
+
+    $Global:SemUsuario = 'Não deu para saber quem está usando o PC, então nenhum ajuste de usuário é feito. Reinicie o PC e tente de novo.'
+    # lugar que não existe: ler não acha nada e gravar não vai parar na conta de quem executa
+    $Global:ChaveSemUsuario = 'Registry::HKEY_USERS\TurboPC-usuario-nao-identificado'
+    function Test-TarefaDeUsuario($Tarefa) { "$($Tarefa.Action)" -match 'HKCU:|Resolve-UserPath' }
 
     function Resolve-UserPath([string]$Path) {
+        if ($Global:UsuarioDesconhecido -and $Path -match '^HKCU:\\') { return "$($Global:ChaveSemUsuario)\$($Path.Substring(6))" }
         if (-not $Global:UserHive -or $Path -notmatch '^HKCU:\\') { return $Path }
         $rest = $Path.Substring(6)
         # HKCU\Software\Classes fica num arquivo separado do perfil (SID_Classes)
@@ -69,6 +213,7 @@ $TaskLibrary = {
     function Set-Reg {
         param([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord')
         $Path = Resolve-UserPath $Path
+        if ($Path.StartsWith($Global:ChaveSemUsuario)) { throw $Global:SemUsuario }
         if ($null -ne $Global:UndoItems -and -not $Global:UndoSeen.ContainsKey("$Path|$Name")) {
             $vn = if ($Name -eq '(default)') { '' } else { $Name }
             $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue

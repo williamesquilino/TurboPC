@@ -24,6 +24,7 @@
         $Global:UndoSeen  = @{}
         Write-TLog "==== $Label | $env:COMPUTERNAME | $($sel.Count) tarefa(s) | executado por $Global:RunAs ====" 'STEP'
         if ($Global:UserHive) { Write-TLog "  ajustes de usuário vão para quem está logado: $Global:TargetUser" }
+        elseif ($Global:UsuarioDesconhecido) { Write-TLog "  $Global:SemUsuario" 'WARN' }
         elseif (-not $Global:SessionUser) { Write-TLog '  ninguém logado na tela: ajustes de usuário vão para a conta que executou' 'WARN' }
 
         if ($RestorePoint) {
@@ -38,6 +39,7 @@
             Write-TLog "> $($t.Name)" 'STEP'
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
+                if ($Global:UsuarioDesconhecido -and (Test-TarefaDeUsuario $t)) { throw $Global:SemUsuario }
                 & $t.Action | Out-Null
                 Write-TLog ('  concluído em {0:N1}s' -f $sw.Elapsed.TotalSeconds)
             } catch {
@@ -80,6 +82,11 @@
         $rec = Get-Content $File -Raw -Encoding UTF8 | ConvertFrom-Json
         $items = @($rec.Items)
         [array]::Reverse($items)
+        # HKCU aqui seria o de quem executa: melhor não desfazer nada e o registro continua valendo
+        if ($Global:UsuarioDesconhecido -and @($items | Where-Object { $_.T -eq 'reg' -and $_.P -match '^HKCU:' }).Count) {
+            Write-TLog $Global:SemUsuario 'ERRO'
+            return
+        }
         # ajustes de usuário de outra pessoa só voltam com ela logada (o registro dela precisa estar carregado)
         $away = @($items | Where-Object { $_.T -eq 'reg' -and $_.P -match '^Registry::HKEY_USERS\\(S-[\d-]+)' -and -not (Test-Path "Registry::HKEY_USERS\$($Matches[1])") })
         if ($away) { Write-TLog "  $($away.Count) ajuste(s) de usuário são de $($rec.Target), que não está logado agora: entre com esse usuário e desfaça de novo para voltar esses também" 'WARN' }

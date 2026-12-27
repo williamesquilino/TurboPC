@@ -15,6 +15,7 @@
 #include diagnostico/verificacoes-sistema.ps1
 #include diagnostico/verificacoes-rede-som.ps1
 #include diagnostico/verificacoes-saude.ps1
+#include diagnostico/temperatura-cpu.ps1
 #include diagnostico/lentidao-causas.ps1
 #include diagnostico/lentidao-coleta.ps1
 #include diagnostico/execucao.ps1
