@@ -72,39 +72,183 @@ if (-not $Verificar) {
 $TaskLibrary = {
 
     $Global:TotalFreed = [int64]0
-    $Global:IsLaptop   = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
-    $gpuNames = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' '
-    $Global:HasNvidia  = $gpuNames -match 'NVIDIA'
-    $Global:HasAmd     = $gpuNames -match 'AMD|Radeon'
-    $Global:IsDomain   = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain
+
+    # ---- consultas na carga, com limite de tempo
+    # Num PC com o WMI parado, uma consulta CIM sem limite prende a carga. A primeira que estourar faz as outras nem
+    # tentarem; aí valem as fontes sem CIM.
+    $Global:CimMudo = $false
+    function Invoke-CimComLimite {
+        param([scriptblock]$Consulta, $Argumento, [double]$Segundos = 10)
+        if ($Global:CimMudo) { return @{ Ok = $false } }
+        if (-not $Global:CimSessao) { $Global:CimSessao = [runspacefactory]::CreateRunspace(); $Global:CimSessao.Open() }
+        $ps = [powershell]::Create()
+        $ps.Runspace = $Global:CimSessao
+        [void]$ps.AddScript($Consulta.ToString()).AddArgument($Argumento)
+        $h = $ps.BeginInvoke()
+        if (-not $h.AsyncWaitHandle.WaitOne([int](1000 * $Segundos))) {
+            [void]$ps.BeginStop($null, $null)
+            $Global:CimSessao = $null
+            $Global:CimMudo = $true
+            return @{ Ok = $false }
+        }
+        try {
+            $d = $ps.EndInvoke($h)
+            @{ Ok = $true; Dados = $(if ($d.Count) { $d[0] }) }
+        } catch { @{ Ok = $false } }
+        finally { $ps.Dispose() }
+    }
+
+    # as mesmas respostas sem passar pelo WMI. Quem não sabe responder lança erro.
+    function Add-TipoSemCim {
+        if ('TurboPC.SemCim' -as [type]) { return }
+        Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace TurboPC {
+    public static class SemCim {
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)] static extern int NetGetJoinInformation(string server, out IntPtr name, out int status);
+        [DllImport("netapi32.dll")] static extern int NetApiBufferFree(IntPtr buffer);
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int info, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct Tela {
+            public int cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Nome;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Texto;
+            public int Estado;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Id;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Chave;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string device, uint i, ref Tela tela, uint flags);
+        public static int Juncao() {
+            IntPtr nome; int estado;
+            int erro = NetGetJoinInformation(null, out nome, out estado);
+            if (erro != 0) throw new System.ComponentModel.Win32Exception(erro);
+            NetApiBufferFree(nome);
+            return estado;
+        }
+        public static string DaSessao(int sessao, int info) {
+            IntPtr buffer; int bytes;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, sessao, info, out buffer, out bytes)) throw new System.ComponentModel.Win32Exception();
+            try { return Marshal.PtrToStringUni(buffer); } finally { WTSFreeMemory(buffer); }
+        }
+        public static string[] Placas() {
+            List<string> nomes = new List<string>();
+            Tela t = new Tela(); t.cb = Marshal.SizeOf(typeof(Tela));
+            for (uint i = 0; EnumDisplayDevicesW(null, i, ref t, 0); i++) { if (!nomes.Contains(t.Texto)) nomes.Add(t.Texto); }
+            return nomes.ToArray();
+        }
+    }
+}
+"@
+    }
+    function Get-FontesSemCim {
+        @{
+            Bateria = {
+                Add-Type -AssemblyName System.Windows.Forms
+                $s = [int][System.Windows.Forms.SystemInformation]::PowerStatus.BatteryChargeStatus
+                if ($s -eq 255) { throw 'estado da bateria desconhecido' }
+                -not ($s -band 128)
+            }
+            Video = { Add-TipoSemCim; [TurboPC.SemCim]::Placas() -join ' ' }
+            Dominio = {
+                Add-TipoSemCim
+                $estado = [TurboPC.SemCim]::Juncao()
+                if ($estado -eq 0) { throw 'junção desconhecida' }
+                $estado -eq 3
+            }
+            # quem está na sessão em que o programa roda (a senha de admin do técnico não muda a sessão)
+            Usuario = {
+                Add-TipoSemCim
+                $sessao = (Get-Process -Id $PID).SessionId
+                $nome = [TurboPC.SemCim]::DaSessao($sessao, 5)
+                if (-not $nome) {
+                    if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { throw 'há alguém logado em outra sessão' }
+                    return
+                }
+                $completo = "$([TurboPC.SemCim]::DaSessao($sessao, 7))\$nome"
+                $sid = (New-Object Security.Principal.NTAccount $completo).Translate([Security.Principal.SecurityIdentifier]).Value
+                [pscustomobject]@{ Name = $completo; Sid = $sid }
+            }
+            Perfil = {
+                param($sid)
+                [Environment]::ExpandEnvironmentVariables((Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath)
+            }
+        }
+    }
 
     # ---- usuário logado x conta que executa
     # Em PC de empresa o técnico digita a senha de admin dele: o app roda como o técnico, mas os ajustes "de usuário"
     # (HKCU) têm que ir para quem está logado na tela. Resolve-UserPath troca HKCU:\ pelo registro dessa pessoa.
-    function Get-SessionUser {
-        $console = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName   # DOMINIO\usuario na tela
-        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
-            $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
-            if (-not $o -or -not $o.User) { continue }
-            $full = "$($o.Domain)\$($o.User)"
-            if ($console -and $full -ne $console) { continue }
-            $sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
-            if ($sid) { return [pscustomobject]@{ Name = $full; Sid = $sid } }
+    # Se não der para saber quem é, nenhum ajuste de usuário é feito.
+    function Get-DadosDoPc {
+        param(
+            [scriptblock]$Cim = { param($consulta, $argumento) Invoke-CimComLimite $consulta $argumento },
+            [hashtable]$SemCim = (Get-FontesSemCim),
+            [scriptblock]$RegistroCarregado = { param($sid) Test-Path "Registry::HKEY_USERS\$sid" }
+        )
+        function Perguntar([scriptblock]$consulta, $argumento, [string]$fonte, $seNaoDer) {
+            $r = & $Cim $consulta $argumento
+            if ($r.Ok) { return $r.Dados }
+            try { & $SemCim[$fonte] $argumento } catch { $seNaoDer }
         }
-        $null
+        $d = @{ SessionUser = $null; UserHive = $null; UsuarioDesconhecido = $false; TargetProfile = $env:USERPROFILE }
+        # na dúvida, o lado cauteloso: notebook (não força energia) e domínio
+        $d.IsLaptop = [bool](Perguntar { [bool](Get-CimInstance Win32_Battery -ErrorAction Stop) } $null Bateria $true)
+        $placas = "$(Perguntar { (Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object Name) -join ' ' } $null Video '')"
+        $d.HasNvidia = $placas -match 'NVIDIA'
+        $d.HasAmd = $placas -match 'AMD|Radeon'
+        $d.IsDomain = [bool](Perguntar { [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } $null Dominio $true)
+
+        $r = & $Cim {
+            $console = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName   # DOMINIO\usuario na tela
+            $janelas = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)
+            foreach ($p in $janelas) {
+                $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
+                if (-not $o -or -not $o.User) { continue }
+                $full = "$($o.Domain)\$($o.User)"
+                if ($console -and $full -ne $console) { continue }
+                $sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
+                if ($sid) { return @{ Usuario = [pscustomobject]@{ Name = $full; Sid = $sid }; HaAlguem = $true } }
+            }
+            @{ Usuario = $null; HaAlguem = [bool]($console -or $janelas.Count) }
+        } $null
+        if ($r.Ok -and $r.Dados.Usuario) { $d.SessionUser = $r.Dados.Usuario }
+        elseif (-not ($r.Ok -and -not $r.Dados.HaAlguem)) {
+            try {
+                $d.SessionUser = & $SemCim.Usuario
+                # o WMI viu alguém e a outra fonte não achou ninguém: não se sabe quem é
+                if (-not $d.SessionUser -and $r.Ok) { $d.UsuarioDesconhecido = $true }
+            } catch { $d.UsuarioDesconhecido = $true }
+        }
+
+        $sid = $d.SessionUser.Sid
+        if ($sid -and $sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+            if (& $RegistroCarregado $sid) {
+                $d.UserHive = $sid
+                $perfil = Perguntar { param($s) (Get-CimInstance Win32_UserProfile -Filter "SID='$s'" -ErrorAction Stop).LocalPath } $sid Perfil $null
+                if ($perfil) { $d.TargetProfile = $perfil }
+            } else { $d.UsuarioDesconhecido = $true }
+        }
+        $d
     }
-    $Global:RunAs       = "$env:USERDOMAIN\$env:USERNAME"
-    $Global:SessionUser = Get-SessionUser
-    $Global:UserHive    = $null
-    if ($Global:SessionUser -and $Global:SessionUser.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -and
-        (Test-Path "Registry::HKEY_USERS\$($Global:SessionUser.Sid)")) {
-        $Global:UserHive = $Global:SessionUser.Sid
+
+    $dadosDoPc = Get-DadosDoPc
+    if ($Global:CimSessao) { $Global:CimSessao.Dispose(); $Global:CimSessao = $null }
+    foreach ($nome in 'IsLaptop', 'HasNvidia', 'HasAmd', 'IsDomain', 'SessionUser', 'UserHive', 'UsuarioDesconhecido', 'TargetProfile') {
+        Set-Variable -Name $nome -Value $dadosDoPc[$nome] -Scope Global
     }
-    $Global:TargetUser    = if ($Global:SessionUser) { $Global:SessionUser.Name } else { $Global:RunAs }
-    $Global:TargetProfile = if ($Global:UserHive) { (Get-CimInstance Win32_UserProfile -Filter "SID='$($Global:UserHive)'" -ErrorAction SilentlyContinue).LocalPath } else { $env:USERPROFILE }
-    if (-not $Global:TargetProfile) { $Global:TargetProfile = $env:USERPROFILE }
+    $Global:RunAs      = "$env:USERDOMAIN\$env:USERNAME"
+    $Global:TargetUser = if ($Global:UsuarioDesconhecido) { 'usuário não identificado' } elseif ($Global:SessionUser) { $Global:SessionUser.Name } else { $Global:RunAs }
+
+    $Global:SemUsuario = 'Não deu para saber quem está usando o PC, então nenhum ajuste de usuário é feito. Reinicie o PC e tente de novo.'
+    # lugar que não existe: ler não acha nada e gravar não vai parar na conta de quem executa
+    $Global:ChaveSemUsuario = 'Registry::HKEY_USERS\TurboPC-usuario-nao-identificado'
+    function Test-TarefaDeUsuario($Tarefa) { "$($Tarefa.Action)" -match 'HKCU:|Resolve-UserPath' }
 
     function Resolve-UserPath([string]$Path) {
+        if ($Global:UsuarioDesconhecido -and $Path -match '^HKCU:\\') { return "$($Global:ChaveSemUsuario)\$($Path.Substring(6))" }
         if (-not $Global:UserHive -or $Path -notmatch '^HKCU:\\') { return $Path }
         $rest = $Path.Substring(6)
         # HKCU\Software\Classes fica num arquivo separado do perfil (SID_Classes)
@@ -137,6 +281,7 @@ $TaskLibrary = {
     function Set-Reg {
         param([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord')
         $Path = Resolve-UserPath $Path
+        if ($Path.StartsWith($Global:ChaveSemUsuario)) { throw $Global:SemUsuario }
         if ($null -ne $Global:UndoItems -and -not $Global:UndoSeen.ContainsKey("$Path|$Name")) {
             $vn = if ($Name -eq '(default)') { '' } else { $Name }
             $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
@@ -1417,6 +1562,7 @@ $TaskLibrary = {
         if ($t.Warn -match '^Só Windows 11' -and $Global:BuildWindows -lt 22000) { return Dizer naoaplica 'Só existe no Windows 11' }
         if ($Id -eq 'nvidiadrv' -and -not $Global:HasNvidia) { return Dizer naoaplica 'Nenhuma placa NVIDIA neste PC' }
         if ($Id -eq 'amddrv' -and -not $Global:HasAmd) { return Dizer naoaplica 'Nenhuma placa AMD neste PC' }
+        if ($Global:UsuarioDesconhecido -and (Test-TarefaDeUsuario $t)) { return Dizer desconhecido 'Não deu para saber quem está usando o PC' }
         if (-not (Test-AcaoSimulavel $t)) {
             if ($t.Action.Ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and "$($n.GetCommandName())" -like 'Remove-*' }, $true)) {
                 return Dizer naoaplica 'Remove programas: é uma ação, não uma chave'
@@ -1605,6 +1751,7 @@ $TaskLibrary = {
         $Global:UndoSeen  = @{}
         Write-TLog "==== $Label | $env:COMPUTERNAME | $($sel.Count) tarefa(s) | executado por $Global:RunAs ====" 'STEP'
         if ($Global:UserHive) { Write-TLog "  ajustes de usuário vão para quem está logado: $Global:TargetUser" }
+        elseif ($Global:UsuarioDesconhecido) { Write-TLog "  $Global:SemUsuario" 'WARN' }
         elseif (-not $Global:SessionUser) { Write-TLog '  ninguém logado na tela: ajustes de usuário vão para a conta que executou' 'WARN' }
 
         if ($RestorePoint) {
@@ -1619,6 +1766,7 @@ $TaskLibrary = {
             Write-TLog "> $($t.Name)" 'STEP'
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
+                if ($Global:UsuarioDesconhecido -and (Test-TarefaDeUsuario $t)) { throw $Global:SemUsuario }
                 & $t.Action | Out-Null
                 Write-TLog ('  concluído em {0:N1}s' -f $sw.Elapsed.TotalSeconds)
             } catch {
@@ -1661,6 +1809,11 @@ $TaskLibrary = {
         $rec = Get-Content $File -Raw -Encoding UTF8 | ConvertFrom-Json
         $items = @($rec.Items)
         [array]::Reverse($items)
+        # HKCU aqui seria o de quem executa: melhor não desfazer nada e o registro continua valendo
+        if ($Global:UsuarioDesconhecido -and @($items | Where-Object { $_.T -eq 'reg' -and $_.P -match '^HKCU:' }).Count) {
+            Write-TLog $Global:SemUsuario 'ERRO'
+            return
+        }
         # ajustes de usuário de outra pessoa só voltam com ela logada (o registro dela precisa estar carregado)
         $away = @($items | Where-Object { $_.T -eq 'reg' -and $_.P -match '^Registry::HKEY_USERS\\(S-[\d-]+)' -and -not (Test-Path "Registry::HKEY_USERS\$($Matches[1])") })
         if ($away) { Write-TLog "  $($away.Count) ajuste(s) de usuário são de $($rec.Target), que não está logado agora: entre com esse usuário e desfaça de novo para voltar esses também" 'WARN' }
@@ -2354,6 +2507,228 @@ $DiagLibrary = {
             @('esquentando', 'Esquentando',  'temperature_20_regular', @('temperatura', 'lentidao'))
         )) { @{ Id = $s[0]; Nome = $s[1]; Icone = $s[2]; Verificacoes = $s[3] } }
     }
+    # versões fixas, dos endereços oficiais, conferidas por SHA-256
+    $Global:Leitor = @{
+        Setup = @{ Nome = 'PawnIO_setup.exe'; Sha256 = '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032'
+                   Url = 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' }
+        Zip   = @{ Nome = 'LibreHardwareMonitor.zip'; Sha256 = '086D9F1B5A99E643EDC2CFAAAC16051685B551E4C5AC0B32A57C58C0E529C001'
+                   Url = 'https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip' }
+    }
+    # Arquivos de Programas: só administrador grava, e o programa carrega a DLL com privilégio
+    $Global:PastaLeitor = Join-Path $env:ProgramFiles 'TurboPC\leitor'
+    $Global:TextoLeitor = 'Isto instala um leitor de sensores (o driver PawnIO e a biblioteca LibreHardwareMonitor) para ler a temperatura do processador. Dá para remover depois. Alguns anticheats de jogos podem bloquear o leitor ou o jogo.'
+
+    # roda num PowerShell à parte: assim a DLL não fica presa no programa e dá para remover
+    $Global:ScriptLeitor = @'
+param([string]$Pasta, [int]$Amostras = 6, [int]$IntervaloMs = 500)
+$ErrorActionPreference = 'Stop'
+# só .NET aqui dentro: um comando pediria outra DLL a este mesmo resolvedor, sem fim
+[AppDomain]::CurrentDomain.add_AssemblyResolve([ResolveEventHandler]{ param($s, $e) $f = $Pasta + '\' + $e.Name.Split(',')[0] + '.dll'; if ([IO.File]::Exists($f)) { [Reflection.Assembly]::LoadFrom($f) } })
+[void][Reflection.Assembly]::LoadFrom((Join-Path $Pasta 'LibreHardwareMonitorLib.dll'))
+$inv = [Globalization.CultureInfo]::InvariantCulture
+$pc = New-Object LibreHardwareMonitor.Hardware.Computer
+$pc.IsCpuEnabled = $true
+try {
+    $pc.Open()
+    $cpu = @($pc.Hardware)[0]
+    "N|$($cpu.Name)"
+    for ($i = 0; $i -lt $Amostras; $i++) {
+        Start-Sleep -Milliseconds $IntervaloMs
+        $cpu.Update()
+        $temps = @($cpu.Sensors | Where-Object { "$($_.SensorType)" -eq 'Temperature' -and $_.Value -gt 0 })
+        $distancias = @($temps | Where-Object { $_.Name -like '*Distance to TjMax' })
+        $temps = @($temps | Where-Object { $_.Name -notlike '*Distance to TjMax' })
+        $principal = @(foreach ($nome in '*Tctl/Tdie*', 'CPU Package', 'Core Max') { $temps | Where-Object { $_.Name -like $nome } })[0]
+        if (-not $principal) { $principal = $temps | Sort-Object Value -Descending | Select-Object -First 1 }
+        if ($principal) { 'T|' + ([double]$principal.Value).ToString($inv) }
+        # Intel: temperatura do núcleo mais a distância dá o limite do processador
+        foreach ($d in $distancias) {
+            $nucleo = $temps | Where-Object { $_.Name -eq ($d.Name -replace ' Distance to TjMax$') } | Select-Object -First 1
+            if ($nucleo) { 'L|' + [math]::Round($nucleo.Value + $d.Value).ToString($inv); break }
+        }
+    }
+} finally { $pc.Close() }
+'@
+
+    # ---------------- leitura
+    function Test-PawnIO {
+        $servico = Get-Service -Name PawnIO -ErrorAction SilentlyContinue
+        # depois de removido o serviço fica parado até reiniciar: sozinho não conta
+        [bool](($servico -and $servico.Status -eq 'Running') -or (Test-Path "$env:ProgramFiles\PawnIO"))
+    }
+    function Test-LeitorInstalado([string]$Pasta = $Global:PastaLeitor) {
+        (Test-Path (Join-Path $Pasta 'LibreHardwareMonitorLib.dll')) -and (Test-Path (Join-Path $Pasta 'leitor.ps1')) -and (Test-PawnIO)
+    }
+
+    # devolve o processo lendo em segundo plano, ou $null sem o leitor
+    function Start-LeituraTemperatura([int]$Amostras = 6, [int]$IntervaloMs = 500, [string]$Pasta = $Global:PastaLeitor) {
+        if (-not (Test-LeitorInstalado $Pasta)) { return }
+        try {
+            $info = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$Pasta\leitor.ps1`" -Pasta `"$Pasta`" -Amostras $Amostras -IntervaloMs $IntervaloMs"
+            $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true
+            $p = [Diagnostics.Process]::Start($info)
+            @{ Processo = $p; Saida = $p.StandardOutput.ReadToEndAsync() }
+        } catch {}
+    }
+    function Receive-LeituraTemperatura($Leitura, [int]$EsperaMs = 8000) {
+        if (-not $Leitura) { return }
+        try {
+            if (-not $Leitura.Processo.WaitForExit($EsperaMs)) { $Leitura.Processo.Kill(); return }
+            $Leitura.Saida.Result -split "`r?`n"
+        } finally { $Leitura.Processo.Dispose() }
+    }
+
+    # limites publicados pela AMD; para Intel o próprio sensor informa
+    function Get-LimiteCpu([string]$Nome) {
+        switch -Regex ($Nome) {
+            'Ryzen 5 5600X(?!3D)|Ryzen 5 5600G|Ryzen 7 5700G'                            { return 95 }
+            'Ryzen 5 5600\b|Ryzen 7 (5700X3D|5700X|5800X3D|5800X)\b|Ryzen 9 (5900X|5950X)\b' { return 90 }
+            'Ryzen (7 7800X3D|9 7900X3D|9 7950X3D)\b'                                    { return 89 }
+            'Ryzen (5 7600X|7 7700X|9 7900X|9 7950X)\b'                                  { return 95 }
+        }
+    }
+
+    # linhas "N|nome", "T|temperatura", "L|limite". Zero é não medido; com menos de 5 leituras não há média.
+    function ConvertTo-LeituraCpu([string[]]$Linhas) {
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $nome = $null; $limite = $null
+        $valores = @(foreach ($l in $Linhas) {
+            $tipo, $valor = "$l" -split '\|', 2
+            $n = 0.0
+            if ($tipo -eq 'N') { $nome = $valor }
+            elseif ([double]::TryParse($valor, 'Float', $inv, [ref]$n)) {
+                if ($tipo -eq 'T' -and $n -gt 0) { $n } elseif ($tipo -eq 'L' -and $n -gt 0) { $limite = [int]$n }
+            }
+        })
+        $conhecido = Get-LimiteCpu $nome
+        @{
+            Nome = $nome; Amostras = $valores.Count; Limite = $(if ($conhecido) { $conhecido } else { $limite })
+            Media = $(if ($valores.Count -ge 5) { [math]::Round(($valores | Measure-Object -Average).Average, 1) } else { $null })
+            PrecisaDriver = $false
+        }
+    }
+
+    function Get-TemperaturaCpu {
+        param([scriptblock]$Instalado = { Test-LeitorInstalado },
+              [scriptblock]$Ler = { Receive-LeituraTemperatura (Start-LeituraTemperatura) })
+        if (-not (& $Instalado)) { return @{ Nome = $null; Amostras = 0; Limite = $null; Media = $null; PrecisaDriver = $true } }
+        ConvertTo-LeituraCpu @(& $Ler)
+    }
+
+    # 85 é atenção; urgente é o limite do processador, ou 95 quando ele não é conhecido
+    function Get-FaixaCpu([double]$Temperatura, $Limite) {
+        $urgente = if ($Limite) { [double]$Limite } else { 95 }
+        if ($Temperatura -ge $urgente) { 'urgente' } elseif ($Temperatura -ge [math]::Min(85, $urgente - 5)) { 'atencao' } else { 'certo' }
+    }
+
+    # ---------------- instalar e remover
+    function Test-EhAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+    function Test-NomeAnticheat([string]$Nome) { $Nome -match '^(vgk|vgc|vgtray|FACEIT.*|EasyAntiCheat.*|BEService.*|BEDaisy|VALORANT.*)$' }
+    # serviços, drivers e programas rodando; erro aqui impede a instalação
+    function Get-AnticheatRodando {
+        Add-Type -AssemblyName System.ServiceProcess
+        $nomes = @([ServiceProcess.ServiceController]::GetServices() + [ServiceProcess.ServiceController]::GetDevices() |
+            Where-Object { $_.Status -eq 'Running' } | ForEach-Object ServiceName) + @(Get-Process | ForEach-Object ProcessName)
+        @($nomes | Where-Object { Test-NomeAnticheat $_ } | Sort-Object -Unique)
+    }
+    function Save-ArquivoOficial([string]$Url, [string]$Destino) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        (New-Object Net.WebClient).DownloadFile($Url, $Destino)
+    }
+    function Invoke-Instalador([string]$Arquivo, [string]$Argumentos) {
+        $p = Start-Process -FilePath $Arquivo -ArgumentList $Argumentos -PassThru -WindowStyle Hidden
+        if (-not $p.WaitForExit(180000)) { return -1 }
+        $p.ExitCode
+    }
+
+    function Install-LeitorTemperatura {
+        param(
+            [switch]$Confirmado,
+            [string]$Pasta = $Global:PastaLeitor,
+            [scriptblock]$Baixar = { param($url, $destino) Save-ArquivoOficial $url $destino },
+            [scriptblock]$Executar = { param($arquivo, $argumentos) Invoke-Instalador $arquivo $argumentos },
+            [scriptblock]$Hash = { param($arquivo) (Get-FileHash -LiteralPath $arquivo -Algorithm SHA256).Hash },
+            [scriptblock]$Assinatura = { param($arquivo) "$((Get-AuthenticodeSignature -LiteralPath $arquivo).Status)" },
+            [scriptblock]$PawnIOInstalado = { Test-PawnIO },
+            [scriptblock]$Anticheat = { Get-AnticheatRodando },
+            [scriptblock]$EhAdmin = { Test-EhAdmin }
+        )
+        function Dizer([bool]$ok, [string]$texto) { @{ Ok = $ok; Texto = $texto; PrecisaConfirmar = $false } }
+        if (-not $Confirmado) { return @{ Ok = $false; Texto = $Global:TextoLeitor; PrecisaConfirmar = $true } }
+        if (-not (& $EhAdmin)) { return Dizer $false 'Precisa abrir o TurboPC como administrador' }
+
+        $marca = Join-Path $Pasta 'pawnio-do-turbopc.txt'
+        $jaTinha = [bool](& $PawnIOInstalado)
+        if ($jaTinha -and (Test-Path (Join-Path $Pasta 'LibreHardwareMonitorLib.dll')) -and (Test-Path (Join-Path $Pasta 'leitor.ps1'))) { return Dizer $true 'O leitor já está instalado' }
+        try { $jogos = @(& $Anticheat) } catch { return Dizer $false 'Não deu para conferir se há anticheat rodando, então nada foi instalado' }
+        if ($jogos.Count) { return Dizer $false "Há anticheat rodando ($($jogos -join ', ')). Feche o jogo e o anticheat, ou deixe sem o leitor" }
+
+        $marcaJaExistia = Test-Path $marca
+        $setup = Join-Path $Pasta $Global:Leitor.Setup.Nome
+        $zip = Join-Path $Pasta $Global:Leitor.Zip.Nome
+        try {
+            [void][IO.Directory]::CreateDirectory($Pasta)
+            $arquivos = @($Global:Leitor.Zip) + @(if (-not $jaTinha) { $Global:Leitor.Setup })
+            foreach ($a in $arquivos) {
+                $destino = Join-Path $Pasta $a.Nome
+                $null = & $Baixar $a.Url $destino
+                if ((& $Hash $destino) -ne $a.Sha256) { throw "o arquivo $($a.Nome) não confere com o original" }
+            }
+            if (-not $jaTinha -and (& $Assinatura $setup) -ne 'Valid') { throw 'a assinatura do instalador não é válida' }
+
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $arquivo = [IO.Compression.ZipFile]::OpenRead($zip)
+            try {
+                # só as DLL da raiz do zip, pelo nome: nada sai da pasta
+                foreach ($e in $arquivo.Entries | Where-Object { $_.FullName -eq $_.Name -and $_.Name -like '*.dll' }) {
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $Pasta $e.Name), $true)
+                }
+            } finally { $arquivo.Dispose() }
+            [IO.File]::WriteAllText((Join-Path $Pasta 'leitor.ps1'), $Global:ScriptLeitor, (New-Object Text.UTF8Encoding $true))
+            [IO.File]::Delete($zip)
+
+            if (-not $jaTinha) {
+                # a marca vem antes: se a instalação parar no meio, ainda dá para remover
+                [IO.File]::WriteAllText($marca, 'instalado pelo TurboPC')
+                $codigo = & $Executar $setup '-install -silent'
+                if (0, 3010 -notcontains $codigo -or -not (& $PawnIOInstalado)) { throw "o instalador do PawnIO terminou com o código $codigo (se ele foi removido há pouco, reinicie o PC antes)" }
+            }
+            Dizer $true 'Leitor instalado'
+        } catch {
+            $erro = $_.Exception.Message
+            # se o driver ficou instalado, a pasta fica para poder remover
+            if (-not $marcaJaExistia -and ($jaTinha -or -not (& $PawnIOInstalado))) { Remove-Item -LiteralPath $Pasta -Recurse -Force -ErrorAction SilentlyContinue }
+            Dizer $false "Não deu para instalar o leitor: $erro"
+        }
+    }
+
+    function Uninstall-LeitorTemperatura {
+        param(
+            [string]$Pasta = $Global:PastaLeitor,
+            [scriptblock]$Executar = { param($arquivo, $argumentos) Invoke-Instalador $arquivo $argumentos },
+            [scriptblock]$Hash = { param($arquivo) (Get-FileHash -LiteralPath $arquivo -Algorithm SHA256).Hash },
+            [scriptblock]$PawnIOInstalado = { Test-PawnIO },
+            [scriptblock]$EhAdmin = { Test-EhAdmin }
+        )
+        function Dizer([bool]$ok, [string]$texto) { @{ Ok = $ok; Texto = $texto } }
+        if (-not (& $EhAdmin)) { return Dizer $false 'Precisa abrir o TurboPC como administrador' }
+        if (-not (Test-Path -LiteralPath $Pasta)) { return Dizer $true 'O leitor não está instalado' }
+
+        $nosso = Test-Path (Join-Path $Pasta 'pawnio-do-turbopc.txt')
+        if ($nosso -and (& $PawnIOInstalado)) {
+            $setup = Join-Path $Pasta $Global:Leitor.Setup.Nome
+            if (-not (Test-Path -LiteralPath $setup) -or (& $Hash $setup) -ne $Global:Leitor.Setup.Sha256) {
+                return Dizer $false 'O instalador guardado não confere. Remova o PawnIO em Programas instalados'
+            }
+            $codigo = & $Executar $setup '-uninstall -silent'
+            if (0, 3010 -notcontains $codigo) { return Dizer $false "Não deu para remover o PawnIO (código $codigo)" }
+        }
+        try { Remove-Item -LiteralPath $Pasta -Recurse -Force -ErrorAction Stop }
+        catch { return Dizer $false 'Não deu para apagar a pasta do leitor. Feche o TurboPC e tente de novo' }
+        if ($nosso) { Dizer $true 'Leitor removido. O serviço do PawnIO fica parado até o PC reiniciar' }
+        else { Dizer $true 'Leitor removido. O PawnIO é de outro programa e continua instalado' }
+    }
     # Função pura: recebe a medição e não consulta o Windows. Campo não medido ($null) nunca vira causa.
     function Get-CausasLentidao {
         param([Parameter(Mandatory)][hashtable]$Medicao)
@@ -2399,9 +2774,13 @@ $DiagLibrary = {
         if ($null -ne $m.Cpu.Media -and $m.Cpu.Media -ge 50) {
             $v = $m.Velocidade
             $lento = $null -ne $v.SobCarga -and $v.SobCarga -lt 80
-            $confianca = if ($lento -or $v.Limite) { 'provavel' } elseif ($m.Eventos.LimiteCpu -gt 0) { 'possivel' }
+            # média de várias leituras; sozinha só aponta quando chega no limite do processador
+            $t = $m.Temperatura
+            $faixa = if ($null -ne $t.Media) { Get-FaixaCpu $t.Media $t.Limite } else { 'certo' }
+            $confianca = if ($lento -or $v.Limite) { 'provavel' } elseif ($m.Eventos.LimiteCpu -gt 0 -or $faixa -eq 'urgente') { 'possivel' }
             if ($confianca) {
                 $provas = @("processador com $([math]::Round($m.Cpu.Media))% de uso")
+                if ($faixa -ne 'certo') { $provas += "processador a $([math]::Round($t.Media)) °C em média$(if ($t.Limite) { " (limite $($t.Limite) °C)" })" }
                 if ($lento) { $provas += "velocidade em $([math]::Round($v.SobCarga))% da base sob carga" }
                 if ($v.Limite) { $provas += 'o Windows informa um limite de velocidade ativo' }
                 if ($m.Eventos.LimiteCpu -gt 0) { $provas += "$($m.Eventos.LimiteCpu) aviso(s) de velocidade limitada pelo firmware em 7 dias" }
@@ -2791,6 +3170,8 @@ $DiagLibrary = {
             $f = Get-FotoProcessos
             if ($f) { [void]$fotos.Add($f) } else { [void]$fotosSem.Add((Get-FotoSemWmi)) }
         }
+        # 10 leituras espalhadas pela medição, para a média valer com o PC em uso
+        $leituraTemp = Start-LeituraTemperatura -Amostras 10 -IntervaloMs ($Segundos * 100)
         $relogio = [Diagnostics.Stopwatch]::StartNew()
         . $amostrar
         . $fotografar
@@ -2917,6 +3298,7 @@ $DiagLibrary = {
                 LimiteCpu = Get-EventosContados @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 })
             }
             Mudancas   = @(Get-Mudancas "$chave")
+            Temperatura = $(if ($leituraTemp) { ConvertTo-LeituraCpu @(Receive-LeituraTemperatura $leituraTemp 5000) })
             WmiMudo    = [bool]$Global:WmiMudo
             ClientesWmi = @(if ($Global:WmiMudo) { Get-ClientesWmi })
             Antivirus  = $antivirus
@@ -2979,6 +3361,7 @@ $DiagLibrary = {
         $flags = (Get-Contador Win32_PerfRawData_Counters_ProcessorInformation 'Name,PerformanceLimitFlags' "WHERE Name='_Total'").PerformanceLimitFlags
         Close-SessaoWmi
         @{
+            Processador = $(try { Get-TemperaturaCpu } catch { $null })
             Placa     = Get-TemperaturaNvidia
             Discos    = $discos
             LimiteCpu = @{ Flags = $flags; Eventos = Get-EventosContados @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 }) }
@@ -2986,14 +3369,22 @@ $DiagLibrary = {
     } -Avaliar {
         param($d)
         $lidos = @($d.Discos | Where-Object { $_ -and $null -ne $_.Temperatura })
-        $dados = @{ Placa = $d.Placa; Discos = $lidos; LimiteCpu = $d.LimiteCpu; Processador = $null; PrecisaDriver = $true }
-        if ($null -eq $d.Placa -and -not $lidos.Count) {
+        $cpu = if ($null -ne $d.Processador.Media) { $d.Processador }
+        $dados = @{ Placa = $d.Placa; Discos = $lidos; LimiteCpu = $d.LimiteCpu; Processador = $cpu
+                    PrecisaDriver = $(if ($d.Processador) { [bool]$d.Processador.PrecisaDriver } else { $true }) }
+        if ($null -eq $d.Placa -and -not $lidos.Count -and -not $cpu) {
             return New-Resultado -Id temperatura -Estado naoverificado -Texto 'Não deu para ler a temperatura da placa de vídeo nem do disco' -Motivo erro -Dados $dados
         }
         $quente = @(); $muito = $d.Placa -ge 92
+        if ($cpu) {
+            $faixa = Get-FaixaCpu $cpu.Media $cpu.Limite
+            if ($faixa -ne 'certo') { $quente += "Processador quente: $([math]::Round($cpu.Media)) °C" }
+            if ($faixa -eq 'urgente') { $muito = $true }
+        }
         if ($d.Placa -ge 85) { $quente += "Placa de vídeo quente: $($d.Placa) °C" }
         foreach ($x in $lidos) { if ($x.Tipo -eq 'SSD' -and $x.Temperatura -ge 70) { $quente += "SSD quente: $($x.Temperatura) °C" } }
         $leituras = @(
+            if ($cpu) { "processador $([math]::Round($cpu.Media)) °C" }
             if ($null -ne $d.Placa) { "placa de vídeo $($d.Placa) °C" }
             foreach ($x in $lidos) { "disco $($x.Temperatura) °C" }
         )
@@ -3616,7 +4007,7 @@ Desenvolvimento;Node.js LTS;OpenJS.NodeJS.LTS;nodejs-lts;^Node\.js;JavaScript fo
         $base = 'Software\Microsoft\Windows\CurrentVersion'
         # "do usuário" é de quem está logado na tela, mesmo se o app roda com a senha de admin do técnico
         $userLabel = "Usuário $(($Global:TargetUser -split '\\')[-1])"
-        $userStartup = if ($Global:UserHive) { "$($Global:TargetProfile)\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" } else { [Environment]::GetFolderPath('Startup') }
+        $userStartup = if ($Global:UsuarioDesconhecido) { $null } elseif ($Global:UserHive) { "$($Global:TargetProfile)\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" } else { [Environment]::GetFolderPath('Startup') }
         $sources = @(
             @{ Run=(Resolve-UserPath "HKCU:\$base\Run"); Approved=(Resolve-UserPath "HKCU:\$base\Explorer\StartupApproved\Run"); Scope=$userLabel },
             @{ Run="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run";             Approved="HKLM:\$base\Explorer\StartupApproved\Run";   Scope='Todos os usuários' },
@@ -3649,6 +4040,7 @@ Desenvolvimento;Node.js LTS;OpenJS.NodeJS.LTS;nodejs-lts;^Node\.js;JavaScript fo
     }
 
     function Set-StartupEntry($Entry, [bool]$Enabled) {
+        if ("$($Entry.Approved)".StartsWith($Global:ChaveSemUsuario)) { throw $Global:SemUsuario }
         if (-not (Test-Path $Entry.Approved)) { New-Item -Path $Entry.Approved -Force | Out-Null }
         $bytes = if ($Enabled) { [byte[]](2,0,0,0,0,0,0,0,0,0,0,0) }
                  else { [byte[]](@(3,0,0,0) + [BitConverter]::GetBytes((Get-Date).ToFileTime())) }
@@ -5969,6 +6361,8 @@ function Update-Info($D) {
         # senha de admin do técnico com outra pessoa logada: os ajustes de usuário vão para quem está na tela
         if ($Global:UserHive) {
             Add-Diag "Rodando com a conta de admin '$($Global:RunAs)'. Os ajustes de usuário (visual, mouse, Iniciar, extensões...) vão para quem está logado: '$($Global:TargetUser)'. Os programas são instalados para todos os usuários." $blue
+        } elseif ($Global:UsuarioDesconhecido) {
+            Add-Diag $Global:SemUsuario $yellow
         } elseif (-not $Global:SessionUser) {
             Add-Diag "Ninguém está logado na tela (acesso remoto?): os ajustes de usuário vão para a conta '$($Global:RunAs)'." $yellow
         }

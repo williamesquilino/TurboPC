@@ -44,9 +44,13 @@
         if ($null -ne $m.Cpu.Media -and $m.Cpu.Media -ge 50) {
             $v = $m.Velocidade
             $lento = $null -ne $v.SobCarga -and $v.SobCarga -lt 80
-            $confianca = if ($lento -or $v.Limite) { 'provavel' } elseif ($m.Eventos.LimiteCpu -gt 0) { 'possivel' }
+            # média de várias leituras; sozinha só aponta quando chega no limite do processador
+            $t = $m.Temperatura
+            $faixa = if ($null -ne $t.Media) { Get-FaixaCpu $t.Media $t.Limite } else { 'certo' }
+            $confianca = if ($lento -or $v.Limite) { 'provavel' } elseif ($m.Eventos.LimiteCpu -gt 0 -or $faixa -eq 'urgente') { 'possivel' }
             if ($confianca) {
                 $provas = @("processador com $([math]::Round($m.Cpu.Media))% de uso")
+                if ($faixa -ne 'certo') { $provas += "processador a $([math]::Round($t.Media)) °C em média$(if ($t.Limite) { " (limite $($t.Limite) °C)" })" }
                 if ($lento) { $provas += "velocidade em $([math]::Round($v.SobCarga))% da base sob carga" }
                 if ($v.Limite) { $provas += 'o Windows informa um limite de velocidade ativo' }
                 if ($m.Eventos.LimiteCpu -gt 0) { $provas += "$($m.Eventos.LimiteCpu) aviso(s) de velocidade limitada pelo firmware em 7 dias" }

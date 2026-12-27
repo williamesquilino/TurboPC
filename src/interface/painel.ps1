@@ -332,6 +332,8 @@ function Update-Info($D) {
         # senha de admin do técnico com outra pessoa logada: os ajustes de usuário vão para quem está na tela
         if ($Global:UserHive) {
             Add-Diag "Rodando com a conta de admin '$($Global:RunAs)'. Os ajustes de usuário (visual, mouse, Iniciar, extensões...) vão para quem está logado: '$($Global:TargetUser)'. Os programas são instalados para todos os usuários." $blue
+        } elseif ($Global:UsuarioDesconhecido) {
+            Add-Diag $Global:SemUsuario $yellow
         } elseif (-not $Global:SessionUser) {
             Add-Diag "Ninguém está logado na tela (acesso remoto?): os ajustes de usuário vão para a conta '$($Global:RunAs)'." $yellow
         }
