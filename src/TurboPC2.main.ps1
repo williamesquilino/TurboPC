@@ -35,6 +35,9 @@ if (-not ($Exemplo -or $Foto -or $Medir)) {
 #include telas/ligacao-telas.ps1
 # o teste de FPS é o da 1.x
 #include interface/fps.ps1
+# instalar programas também
+#include interface/programas.ps1
+#include telas/acoes.ps1
 
 # dados das telas: também vão como texto para as outras threads
 #include dados/base.ps1
@@ -204,7 +207,7 @@ else {
         New-Item -ItemType Directory -Path $pastaLog -Force | Out-Null
         $log = Join-Path $pastaLog ('TurboPC_{0}_{1}.log' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
     }
-    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary, $AcoesLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
     Initialize-Ligacao -Motor $motor -Biblioteca $BibliotecaCompleta.ToString() -Admin $admin -Log $log
     Register-TelasReais
 }

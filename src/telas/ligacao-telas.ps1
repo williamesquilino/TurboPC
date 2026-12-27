@@ -373,3 +373,121 @@ function Start-FpsReal {
     Show-Tela jogos
 }
 
+# ------------------------------------------------------------ Programas
+
+function Start-LeituraDosProgramas {
+    Start-LeituraDeTela -Chave programas -ComBiblioteca -Limite 120 -Corpo {
+        $entradas = @(Get-EntradasDesinstalacao)
+        @{
+            Instalados = @(Get-ProgramasInstalados -Entradas $entradas)
+            Catalogo = @(Get-CatalogoDeProgramas -Instalados @($entradas | ForEach-Object { $_.DisplayName }))
+            Inicializacao = @(Get-ProgramasDeInicializacao)
+            EmUso = @(Get-ProgramasEmUso)
+        }
+    }
+}
+
+function New-VistaDosProgramas {
+    if ($Ligacao.Instalando) { New-Andamento 'Programas' programa 'Preparando…'; return }
+    $d = $Ligacao.Lido.programas
+    if (-not $d) { Start-LeituraDosProgramas; New-TelaSemDados 'Programas' programas; return }
+    if ($d.Erro) { New-TelaSemDados 'Programas' programas $d.Erro; return }
+    $pecas = @(New-TelaProgramas -Dados @{
+        Atualizacoes = $true; Instalados = $d.Instalados; Catalogo = $d.Catalogo; Inicializacao = $d.Inicializacao; EmUso = $d.EmUso
+        Acoes = @{
+            AtualizarTodos = { Confirm-Atualizar }
+            Instalar = { param($lista) Confirm-Instalar $lista }
+            Desinstalar = { param($item) Start-DesinstalacaoReal $item }
+            Encerrar = { param($item) Start-EncerramentoReal $item }
+            AlternarInicializacao = { param($item, $ligar, $chave) Start-InicializacaoReal $item $ligar $chave }
+        }
+    })
+    # redesenhar depois de uma ação não joga a pessoa de volta para a primeira aba
+    foreach ($e in $pecas) {
+        if ($e -is [Windows.Controls.TabControl]) {
+            $e.SelectedIndex = [int]$Ligacao.Aba
+            $e.add_SelectionChanged({ if ($_.OriginalSource -eq $this) { $Ligacao.Aba = $this.SelectedIndex } })
+        }
+        $e
+    }
+}
+
+function Confirm-Atualizar {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Atualizar todos os programas?' -Texto 'Feche os programas abertos antes. Pode demorar bastante e usa a internet.' -Acao 'Atualizar' -AoConfirmar {
+        Start-ProgramasReal upgrade @()
+    }
+}
+
+function Confirm-Instalar($Lista) {
+    if (-not (Test-PodeMudar)) { return }
+    $itens = @($Lista | ForEach-Object { @{ Name = $_.Nome; Winget = $_.Winget; Choco = $_.Choco; Source = $_.Source } })
+    if (-not $itens) { return }
+    Show-Confirmacao -Titulo "Instalar $($itens.Count) programa(s)?" -Texto "$(($itens | ForEach-Object { $_.Name }) -join ', ').`n`nPode demorar alguns minutos e usa a internet." -Acao 'Instalar' -Argumento $itens -AoConfirmar {
+        param($itens) Start-ProgramasReal install $itens
+    }
+}
+
+# Instalar e atualizar usam o mesmo trabalhador da 1.x (winget e, se a pessoa quiser, Chocolatey)
+function Start-ProgramasReal([string]$Acao, $Itens) {
+    $p = @{ Trabalhador = $Ligacao.Instalador.ToString(); Acao = $Acao; Itens = @($Itens); Choco = [bool](Get-Preferencias -Caminho $Ligacao.Config).Chocolatey }
+    $Ligacao.Instalando = $true
+    $Ligacao.Passo.programa = 'Preparando…'
+    Start-Mudanca -Tipo programa -P $p -AoPasso {
+        param($t)
+        if ($t.Controle.Current) { $Ligacao.Passo.programa = $t.Controle.Current; if ($Ligacao.Legenda.programa) { $Ligacao.Legenda.programa.Text = $t.Controle.Current } }
+    } -Corpo {
+        param($P, $Recados, $Controle)
+        $Controle.Queue = New-Object Collections.Concurrent.ConcurrentQueue[object]
+        $winget = Find-Winget
+        $choco = (Get-Command choco.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        if (-not $winget -and -not ($P.Choco -and $choco)) { return @{ SemWinget = $true } }
+        $null = & ([scriptblock]::Create($P.Trabalhador)) $Controle ([object[]]@($P.Itens)) $P.Acao $P.Choco $winget $choco $P.Log
+        @{ Ok = [int]$Controle.AppOk; Falhas = [int]$Controle.AppFail }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Instalando = $false
+        $Ligacao.Passo.Remove('programa')
+        Reset-Leitura programas
+        Update-TelaAtual programas
+        $texto = if ($erro) { "Não terminou: $erro" }
+            elseif ($fim.SemWinget) { 'O winget não foi encontrado neste PC. Instale o "Instalador de Aplicativo" pela Microsoft Store.' }
+            elseif ($fim.Falhas) { "$($fim.Falhas) não deu certo: veja os registros." }
+            else { 'Concluído' }
+        Show-Aviso 'Programas' $texto
+    }
+    Show-Tela programas
+}
+
+# A tela já pediu a confirmação; aqui só roda o desinstalador e confere se o programa saiu da lista
+function Start-DesinstalacaoReal($Item) {
+    if (-not (Test-PodeMudar)) { return }
+    Start-Mudanca -Tipo programa -P @{ Nome = $Item.Nome; Como = $Item.Desinstalar } -Contexto @{ Nome = $Item.Nome } -Corpo {
+        param($P)
+        $comando = Get-ComandoDeDesinstalacao $P.Como
+        if (-not $comando) { return @{ PeloWindows = $true } }
+        Invoke-Desinstalacao $comando
+        @{ Ficou = [bool](@(Get-ProgramasInstalados) | Where-Object { $_.Nome -eq $P.Nome }) }
+    } -AoFim {
+        param($t, $fim, $erro)
+        if ($fim.PeloWindows) { & $Ligacao.Abrir 'ms-settings:appsfeatures'; Show-Aviso $t.Contexto.Nome 'Este programa se desinstala pela tela do Windows, que foi aberta.'; return }
+        Reset-Leitura programas
+        Update-TelaAtual programas
+        $texto = if ($erro) { "Não deu para desinstalar: $erro" } elseif ($fim.Ficou) { 'O programa continua instalado. Se o desinstalador ainda estiver aberto, termine nele.' } else { 'Desinstalado' }
+        Show-Aviso $t.Contexto.Nome $texto
+    }
+}
+
+function Start-EncerramentoReal($Item) {
+    if (-not $Item.Encerravel -or -not (Test-PodeMudar)) { return }
+    Start-Mudanca -Tipo programa -P @{ Processo = $Item.Processo } -Contexto @{ Nome = $Item.Nome } -Corpo {
+        param($P) @{ Abertos = Invoke-Encerramento -Processo $P.Processo }
+    } -AoFim {
+        param($t, $fim, $erro)
+        Reset-Leitura programas
+        Update-TelaAtual programas
+        if ($erro) { Show-Aviso $t.Contexto.Nome "Não deu para encerrar: $erro" }
+        elseif ($fim.Abertos) { Show-Aviso $t.Contexto.Nome 'Ele continua aberto.' }
+    }
+}
+

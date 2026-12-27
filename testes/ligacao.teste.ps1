@@ -6,6 +6,8 @@ foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $rai
 }
 $raizInterface = Join-Path (Split-Path $raizTelas) 'interface'
 . (Join-Path $raizInterface 'fps.ps1')
+. (Join-Path $raizInterface 'programas.ps1')
+. (Join-Path $raizTelas 'acoes.ps1')
 $EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
 
 function Get-Arvore($Elemento) {
@@ -35,7 +37,7 @@ function Wait-Ate([scriptblock]$Condicao, [int]$Segundos = 20) {
 function Wait-Trabalho { Wait-Ate { -not (Test-Ocupado) } }
 
 # motor de verdade mais as trocas de cada teste
-$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary, $AcoesLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
 $semVerificacoes = '$Global:Verificacoes.Clear()'
 function New-VerificacaoFalsa([string]$Id, [string]$Nome, [string]$Corpo, [int]$Limite = 10, [string]$Extra = '') {
     "Add-Verificacao -Id $Id -Nome '$Nome' -Icone info_20_regular -Limite $Limite $Extra -Coletar { @{ n = 1 } } -Avaliar { param(`$d) $Corpo }"
@@ -64,7 +66,7 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
 
 Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar,limpar,desempenho,jogos,windows' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar,desempenho,jogos,windows,programas' ($Telas.Keys -join ',')
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -737,5 +739,83 @@ Teste 'lentidao mostra as causas novas e quem mais pesa, com texto que quebra em
     Start-VerificacaoReal; Wait-Trabalho
     Assert-Texto 'Quem mais pesa no processador', 'ProgramaPesado (61%)', $longo
     foreach ($t in Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -eq $longo }) { Igual 'Wrap' $t.TextWrapping }
+}
+
+# ------------------------------------------------------------ Programas
+
+$programasFalsos = @'
+function Get-EntradasDesinstalacao {
+    if (-not (@(Get-Content $env:TPC2_FEITO -ErrorAction SilentlyContinue) -like 'desinstalou*')) { [pscustomobject]@{ DisplayName = 'Programa Teste'; UninstallString = '"C:\x\un.exe" /S'; PSPath = 'HKLM' } }
+    [pscustomobject]@{ DisplayName = 'Só Meu'; UninstallString = 'C:\y\un.exe'; PSPath = 'Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\x' }
+}
+function Get-ProgramasEmUso {
+    @{ Nome = 'Editor'; Processo = 'editor'; Memoria = '100 MB'; Encerravel = $true }
+    @{ Nome = 'Do Windows'; Processo = 'svchost'; Memoria = '90 MB'; Encerravel = $false }
+}
+function Get-StartupEntries { }
+function Find-Winget { 'winget-falso' }
+function Invoke-Desinstalacao($c) { Add-Content $env:TPC2_FEITO "desinstalou $($c.Arquivo) $($c.Argumentos)" }
+function Invoke-Encerramento { param($Processo) Add-Content $env:TPC2_FEITO "encerrou $Processo"; 0 }
+'@
+function New-JanelaDeProgramas([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$programasFalsos" -SemAdmin:$SemAdmin
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"; Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+    $Ligacao.Instalador = { param($sync, $apps, $action) Add-Content $env:TPC2_FEITO "$action $(($apps | ForEach-Object { $_.Name }) -join ',')"; $sync.AppOk = 1; $sync.AppFail = 0 }
+    Show-Tela 'programas'; Get-Lido programas
+}
+Teste 'programas: o que nao e encerravel nao tem botao, e encerrar confirma' {
+    New-JanelaDeProgramas
+    Verdade (-not (Get-PorNome 'Encerrar Do Windows'))
+    Push-Botao (Get-PorNome 'Encerrar Editor')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Encerrar' $UI.Camada); Wait-Trabalho
+    Igual 'encerrou editor' (Get-Feito)
+}
+Teste 'desinstalar confirma, roda o desinstalador e confere a lista' {
+    New-JanelaDeProgramas
+    Push-Botao (Get-PorNome 'Desinstalar Programa Teste')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Desinstalar' $UI.Camada); Wait-Trabalho
+    Igual 'desinstalou C:\x\un.exe /S' (Get-Feito)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Desinstalado')
+}
+Teste 'programa so do usuario nunca roda elevado: abre a tela do Windows' {
+    New-JanelaDeProgramas
+    Push-Botao (Get-PorNome 'Desinstalar Só Meu'); Push-Botao (Get-PorNome 'Desinstalar' $UI.Camada); Wait-Trabalho
+    Igual 0 @(Get-Feito).Count
+    Igual 'ms-settings:appsfeatures' ($abertos -join ',')
+}
+Teste 'instalar e atualizar confirmam e usam o trabalhador injetado' {
+    New-JanelaDeProgramas
+    $caixa = Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.CheckBox] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq 'VLC' }
+    $caixa.IsChecked = $true; Push-Botao $caixa
+    Push-Botao (Get-PorNome 'Instalar (1)'); Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Instalar' $UI.Camada); Wait-Trabalho
+    Igual 'install VLC' (Get-Feito)
+    Close-Confirmacao; Reset-Feito; Get-Lido programas
+    Push-Botao (Get-PorNome 'Atualizar todos'); Push-Botao (Get-PorNome 'Atualizar' $UI.Camada); Wait-Trabalho
+    Igual 'upgrade ' (Get-Feito)
+}
+Teste 'sem administrador programas nao muda nada' {
+    New-JanelaDeProgramas -SemAdmin
+    Push-Botao (Get-PorNome 'Desinstalar Programa Teste'); Push-Botao (Get-PorNome 'Desinstalar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+}
+Teste 'comando de desinstalacao: msi, aspas, sem aspas e o que fica para o Windows' {
+    $msi = Get-ComandoDeDesinstalacao @{ Msi = $true; Chave = '{12345678-1234-1234-1234-123456789012}' }
+    Verdade ($msi.Arquivo -like '*msiexec.exe'); Verdade ($msi.Argumentos -like '/x {1234*')
+    $a = Get-ComandoDeDesinstalacao @{ Comando = 'C:\Program Files\X y\un.exe /a b' }
+    Igual 'C:\Program Files\X y\un.exe' $a.Arquivo; Igual '/a b' $a.Argumentos
+    Verdade (-not (Get-ComandoDeDesinstalacao @{ Comando = 'x.exe'; DoUsuario = $true }))
+    Verdade (-not (Get-ComandoDeDesinstalacao @{ Comando = 'rundll32 coisa' }))
+}
+Teste 'encerrar so mexe nos processos da sessao e de fora do Windows' {
+    $s = (Get-Process -Id $PID).SessionId
+    $parados = New-Object Collections.ArrayList
+    $lista = @([pscustomobject]@{ Id = 1001; SessionId = $s; Path = 'C:\Apps\a.exe' }, [pscustomobject]@{ Id = 1002; SessionId = $s + 1; Path = 'C:\Apps\a.exe' },
+               [pscustomobject]@{ Id = 1003; SessionId = $s; Path = "$env:windir\a.exe" }, [pscustomobject]@{ Id = $PID; SessionId = $s; Path = 'C:\Apps\a.exe' })
+    $null = Invoke-Encerramento -Processo 'a' -Ler { $lista } -Parar { param($p) [void]$parados.Add($p.Id) }
+    Igual '1001' ($parados -join ',')
 }
 

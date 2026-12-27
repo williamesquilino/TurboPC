@@ -23,6 +23,8 @@ function Initialize-Ligacao {
     $Ligacao.Config = $Global:ArquivoConfig
     $Ligacao.MedidorFps = $fpsWorker
     $Ligacao.EsperaBitLocker = 8
+    $Ligacao.Instalador = $appWorker
+    $Ligacao.Aba = 0
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -495,7 +497,7 @@ function Start-InicializacaoReal($Item, [bool]$Ligar, $Chave) {
         $c.Item.Ligado = $fim.Ligado
         $c.Chave.IsChecked = $fim.Ligado; $c.Chave.IsEnabled = $true
         # a mesma lista aparece em Programas: os dois guardam o mesmo estado
-        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Programas.Inicializacao)) {
+        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Lido.programas.Inicializacao)) {
             if ($i -and $i.Nome -eq $c.Item.Nome -and $i.Escopo -eq $c.Item.Escopo) { $i.Ligado = $fim.Ligado }
         }
         if ($c.Visita -ne $App.Visita) { Update-Tela }
@@ -580,6 +582,7 @@ function Register-TelasReais {
     Register-Tela -Id desempenho -Nome 'Desempenho' -Icone top_speed -Construir { New-VistaDoDesempenho }
     Register-Tela -Id jogos -Nome 'Jogos' -Icone games -Construir { New-VistaDosJogos }
     Register-Tela -Id windows -Nome 'Windows' -Icone window -Construir { New-VistaDoWindows }
+    Register-Tela -Id programas -Nome 'Programas' -Icone apps -Construir { New-VistaDosProgramas }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo

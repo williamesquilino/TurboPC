@@ -36,7 +36,15 @@ function New-AbaInstalar([hashtable]$Dados) {
         $caixa = New-Caixa $p.Nome -Marcada:([bool]$p.Marcado)
         $caixa.Tag = @{ Item = $p; Botao = $instalar }
         $caixa.add_Click({ $t = $this.Tag; $t.Item.Marcado = [bool]$this.IsChecked; Update-BotaoInstalar $t.Botao })
-        $linha = New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Dica $p.Dica -Direita $caixa
+        $direita = $caixa
+        if ($p.Instalado) {
+            $direita = New-Object Windows.Controls.StackPanel
+            $direita.Orientation = 'Horizontal'
+            $ja = New-Texto 'Instalado' -Tamanho 12 -Cor 'Texto2'
+            $ja.Margin = '0,0,14,0'
+            [void]$direita.Children.Add($ja); [void]$direita.Children.Add($caixa)
+        }
+        $linha = New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Dica $p.Dica -Direita $direita
         Set-Dica $caixa $p.Dica
         $linha.Uid = $p.Nome
         $linha
@@ -56,7 +64,8 @@ function New-AbaInstalar([hashtable]$Dados) {
 function New-TelaProgramas([hashtable]$Dados) {
     $direita = @()
     if ($Dados.Atualizacoes) {
-        $b = New-Botao "Atualizar $($Dados.Atualizacoes)" -Principal
+        # quando não se sabe quantos têm versão nova, o botão não inventa um número
+        $b = New-Botao "Atualizar $(if ($Dados.Atualizacoes -is [bool]) { 'todos' } else { $Dados.Atualizacoes })" -Principal
         $b.Tag = $Dados
         $b.add_Click({ Invoke-Acao $this.Tag 'AtualizarTodos' })
         $direita = @($b)
@@ -81,7 +90,23 @@ function New-TelaProgramas([hashtable]$Dados) {
     })
     $inicializacao = New-Lista @(foreach ($p in $Dados.Inicializacao) { New-LinhaInicializacao $p $Dados })
     $emUso = New-Lista @(foreach ($p in $Dados.EmUso) {
-        New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita (New-Texto $p.Memoria -Tamanho 12 -Cor 'Texto2') })
+        $d = New-Object Windows.Controls.StackPanel
+        $d.Orientation = 'Horizontal'
+        [void]$d.Children.Add((New-Texto $p.Memoria -Tamanho 12 -Cor 'Texto2'))
+        # do Windows, antivírus e serviço não se encerram: nem botão têm
+        if ($p.Encerravel -and $Dados.Acoes.Encerrar) {
+            $x = New-Botao '' -Icone 'dismiss_circle_20_regular' -Dica 'Encerrar'
+            Set-Nome $x "Encerrar $($p.Nome)"
+            $x.Margin = '14,0,0,0'
+            $x.Tag = @{ Item = $p; Dados = $Dados }
+            $x.add_Click({
+                Show-Confirmacao -Titulo "Encerrar $($this.Tag.Item.Nome)?" -Texto 'O que não foi salvo nele se perde.' -Acao 'Encerrar' -Origem $this -Argumento $this.Tag -AoConfirmar {
+                    param($c) Invoke-Acao $c.Dados 'Encerrar' $c.Item
+                }
+            })
+            [void]$d.Children.Add($x)
+        }
+        New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita $d })
 
     New-Abas -Nome 'Programas' -Abas @(
         @{ Nome = 'Instalados'; Itens = @($instalados) }
