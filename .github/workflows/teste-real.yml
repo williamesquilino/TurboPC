@@ -1,0 +1,42 @@
+# Teste de verdade em um Windows descartável do GitHub: muda ajustes, apaga arquivos plantados, repara e atualiza.
+# Roda por push na branch teste-real ou à mão (Actions > Teste real > Run workflow). Não publica nada.
+name: Teste real
+
+on:
+  push:
+    branches: [teste-real]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        grupo: [chaves, limpeza, reparo, auto, janela, atualizacao]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar ps2exe e compilar
+        if: matrix.grupo == 'janela' || matrix.grupo == 'atualizacao'
+        shell: powershell
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module ps2exe -Scope CurrentUser -Force
+          .\build.ps1
+
+      - name: Testar ${{ matrix.grupo }}
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File testes\real\rodar-real.ps1 -Grupo ${{ matrix.grupo }}
+
+      - name: Guardar o resultado
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: teste-real-${{ matrix.grupo }}
+          path: resultado-real/
+          if-no-files-found: ignore
