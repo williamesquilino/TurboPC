@@ -24,6 +24,7 @@ if (-not ($Exemplo -or $Foto -or $Medir)) {
 #include telas/tela-inicio.ps1
 #include telas/tela-reparar.ps1
 #include telas/tela-limpar.ps1
+#include telas/tela-espaco.ps1
 #include telas/tela-desempenho.ps1
 #include telas/tela-jogos.ps1
 #include telas/tela-windows.ps1
@@ -48,6 +49,7 @@ if (-not ($Exemplo -or $Foto -or $Medir)) {
 #include dados/programas.ps1
 #include dados/historico.ps1
 #include dados/config.ps1
+#include dados/espaco.ps1
 #include dados/fim.ps1
 
 $AppVersion = '2.0'

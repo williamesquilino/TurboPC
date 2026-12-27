@@ -5,7 +5,10 @@ TurboPC 2.0
 - Limpar mostra quanto vai apagar antes.
 - Desfazer no Histórico.
 - Aviso quando o BitLocker está ligado.
+- Mostra qual programa está ocupando o processador.
 - Novo: -Atualizar, sem janela.
-- Saiu: a análise de arquivos e pastas que ocupam o disco.
+- "O que ocupa espaço", na tela Limpar: pastas, arquivos, programas e jogos que mais pesam.
+
+Ainda não voltaram da 1.11: nota de saúde, perguntas de cada modo, marcar vários ajustes de uma vez e ordenar programas pelo uso do processador.
 
 Os modos sem janela e os nomes dos .exe continuam os mesmos.
