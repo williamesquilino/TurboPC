@@ -25,7 +25,7 @@
         '0x154' = 'o Windows não conseguiu manter dados na memória ou no disco'
     }
 
-    Add-Verificacao -Id espaco -Nome 'Espaço em disco' -Icone disco -Limite 10 -Coletar {
+    Add-Verificacao -Id espaco -Nome 'Espaço em disco' -Icone hard_drive_20_regular -Limite 10 -Coletar {
         $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'"
         @{ Livre = $d.FreeSpace; Total = $d.Size }
     } -Avaliar {
@@ -39,7 +39,7 @@
         else { New-Resultado -Id espaco -Estado certo -Texto "Espaço em disco: $pct% livre" -Detalhe $detalhe -Dados $dados }
     }
 
-    Add-Verificacao -Id reinicio -Nome 'Reinício pendente' -Icone reiniciar -Limite 10 -Coletar {
+    Add-Verificacao -Id reinicio -Nome 'Reinício pendente' -Icone arrow_sync_20_regular -Limite 10 -Coletar {
         @{ Pendente = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
                       (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') }
     } -Avaliar {
@@ -48,7 +48,7 @@
         else { New-Resultado -Id reinicio -Estado certo -Texto 'Nenhum reinício pendente' }
     }
 
-    Add-Verificacao -Id desligamentos -Nome 'Desligamentos inesperados' -Icone energia -Limite 20 -Coletar {
+    Add-Verificacao -Id desligamentos -Nome 'Desligamentos inesperados' -Icone power_20_regular -Limite 20 -Coletar {
         $eventos = Get-Eventos -Max 200 -Filtro @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-30) }
         @{ Quedas = @(foreach ($e in $eventos) {
             $campos = @{}
@@ -79,7 +79,7 @@
             -Dados @{ Total = $n; Botao = $botao; TelaAzul = $azul; SemCausa = $sem }
     }
 
-    Add-Verificacao -Id telasazuis -Nome 'Telas azuis' -Icone telaazul -Limite 20 -Coletar {
+    Add-Verificacao -Id telasazuis -Nome 'Telas azuis' -Icone error_circle_20_filled -Limite 20 -Coletar {
         $eventos = Get-Eventos -Max 200 -Filtro @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = (Get-Date).AddDays(-30) }
         @{ Eventos = @(foreach ($e in $eventos) {
             # o primeiro campo é o código seguido dos parâmetros: "0x00000101 (0x..., ...)"

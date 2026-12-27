@@ -60,6 +60,8 @@
     # productState da Central de Segurança: o segundo byte diz se está ligado, o último se está em dia
     function Get-EstadoAntivirus([int]$Estado) { @{ Ativo = ($Estado -band 0xF000) -eq 0x1000; Atualizado = ($Estado -band 0xF0) -eq 0 } }
 
+    function Get-FabricanteAntivirus([string]$Nome) { if ($Nome -match 'Defender|Microsoft') { 'Microsoft' } else { ($Nome -split '\s+')[0] } }
+
     Add-Verificacao -Id protecao -Nome 'Proteção' -Icone shield_20_regular -Limite 15 -Coletar {
         $antivirus = @(try {
             foreach ($a in Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct) {
@@ -84,7 +86,7 @@
         $defender = $null -ne $d.TempoReal -and $d.TempoReal -and "$($d.DefenderModo)" -notmatch 'Passive|EDR'
         $ativos = @($lista | Where-Object { $_.Ativo -and ($_.Nome -notmatch 'Defender' -or $null -eq $d.TempoReal -or $defender) })
         if (-not $lista.Count -and $defender) { $ativos = @(@{ Nome = 'Microsoft Defender'; Ativo = $true; Atualizado = $true }) }
-        $fabricantes = @($ativos | ForEach-Object { if ($_.Nome -match 'Defender|Microsoft') { 'Microsoft' } else { ($_.Nome -split '\s+')[0] } } | Sort-Object -Unique)
+        $fabricantes = @($ativos | ForEach-Object { Get-FabricanteAntivirus $_.Nome } | Sort-Object -Unique)
         $firewall = @($d.Firewall | Where-Object { $null -ne $_ })
 
         $graves = @(); $avisos = @()
@@ -181,8 +183,8 @@
         # limites do Painel atual; "info" não conta como problema
         $itens = New-Object Collections.ArrayList
         function Somar($Id, $Estado, $Texto, $Tela) { [void]$itens.Add(@{ Id = $Id; Estado = $Estado; Texto = $Texto; Tela = $Tela }) }
-        if ($d.DiscoSistema -eq 'HDD') { Somar hd urgente 'O Windows está num HD mecânico: um SSD deixa o PC bem mais rápido' $null }
-        if ($d.MemoriaGB -and $d.MemoriaGB -lt 4) { Somar memoria urgente "Pouca memória: só $($d.MemoriaGB) GB" $null }
+        if ($d.DiscoSistema -eq 'HDD') { Somar hd atencao 'O Windows está num HD mecânico: um SSD deixa o PC bem mais rápido' $null }
+        if ($d.MemoriaGB -and $d.MemoriaGB -lt 4) { Somar memoria atencao "Pouca memória: só $($d.MemoriaGB) GB" $null }
         elseif ($d.MemoriaGB -and $d.MemoriaGB -lt 8) { Somar memoria atencao "Memória no limite: $($d.MemoriaGB) GB" $null }
         if ($d.VideoBasico) { Somar video urgente 'A placa de vídeo está sem o driver do fabricante' jogos }
         elseif ($d.DriverVideoDias -gt 365) { Somar driver atencao 'Driver de vídeo com mais de 1 ano' jogos }

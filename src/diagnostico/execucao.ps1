@@ -23,12 +23,16 @@
         New-Resultado -Id $Id -Estado naoverificado -Texto $texto -Motivo $Motivo -Detalhe $Detalhe
     }
 
+    # o limite geral é de 60 s, mas nunca corta uma verificação demorada pedida de propósito (a lentidão leva 1 minuto)
+    function Get-LimiteGeral([object[]]$Selecionadas) { [math]::Max(60, [int]($Selecionadas | ForEach-Object { $_.Limite } | Measure-Object -Maximum).Maximum + 15) }
+
     # Devolve um resultado por verificação, na ordem do registro. $Controle.Cancelar = $true interrompe.
     # $AoMudar recebe ($id, $fase, $resultado), com fase 'inicio' ou 'fim', na thread de quem chamou.
     function Invoke-Verificacoes {
-        param([string[]]$Ids, [int]$LimiteGeral = 60, [int]$Paralelo = 4, [hashtable]$Controle, [scriptblock]$AoMudar)
+        param([string[]]$Ids, [int]$LimiteGeral, [int]$Paralelo = 4, [hashtable]$Controle, [scriptblock]$AoMudar)
         $sel = @($Global:Verificacoes | Where-Object { if ($Ids) { $Ids -contains $_.Id } else { -not $_.SobDemanda } })
         if (-not $sel.Count) { return }
+        if (-not $LimiteGeral) { $LimiteGeral = Get-LimiteGeral $sel }
 
         $feitos = @{}
         $fila   = New-Object Collections.Queue
