@@ -532,7 +532,7 @@ function New-JanelaDeLimpar([switch]$SemAdmin) {
 Teste 'limpar mostra o medido, o pelo menos e o nao medido, nunca zero no lugar' {
     New-JanelaDeLimpar
     Assert-Texto '1,0 GB', 'pelo menos 200 MB', 'Não medido', '0 MB', 'Limpar pelo menos 1,2 GB'
-    Verdade (-not (Get-PorNome 'Analisar o espaço do disco'))
+    Verdade (Get-PorNome 'O que ocupa espaço')
 }
 Teste 'limpar confirma, pergunta a parte pela Lixeira e mostra o liberado de verdade' {
     New-JanelaDeLimpar
@@ -965,3 +965,88 @@ Teste 'telas e dados nao dependem de $PSScriptRoot, $PSCommandPath nem escrevem 
     Igual '' (@(Get-ChildItem (Join-Path $src 'telas'), (Join-Path $src 'dados') -Filter *.ps1 | Select-String -Pattern '\$PSScriptRoot|\$PSCommandPath|Write-Host|Write-Warning' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ' ')
 }
 
+
+# ------------------------------------------------------------ O que ocupa espaço
+
+# o motor de espaço é de mentira: a tela recebe um resultado pronto e nada é apagado
+$espacoFalso = @'
+function Get-UnidadesFixas { @{ Unidade = 'C:\'; Livre = 40GB; Total = 200GB }; @{ Unidade = 'D:\'; Livre = 500GB; Total = 900GB } }
+function Get-AnaliseDeEspaco { param($Unidade, $Controle, $Progresso, $LimiteSegundos)
+    & $Progresso 'Lendo pastas… 3 GB'
+    if ($env:TPC2_LENTO) { while (-not $Controle.Cancelar) { Start-Sleep -Milliseconds 30 } }
+    $arvore = @{
+        'C:' = @(@{ Nome = 'Users'; Caminho = 'C:\Users'; Pasta = $true; Tamanho = [long]90GB; SemAcesso = $false; Incompleta = $false }
+                 @{ Nome = 'Fechada'; Caminho = 'C:\Fechada'; Pasta = $true; Tamanho = [long]0; SemAcesso = $true; Incompleta = $true })
+        'C:\Users' = @(@{ Nome = 'Ana'; Caminho = 'C:\Users\Ana'; Pasta = $true; Tamanho = [long]90GB; SemAcesso = $false; Incompleta = $false }) }
+    @{ Unidade = $Unidade; Sistema = $true; Total = [long]200GB; Livre = [long]40GB; Usado = [long]160GB; Cancelado = [bool]$Controle.Cancelar; Estourou = $false
+       Parcial = $true; SemAcesso = @('C:\Fechada'); Resumo = [ordered]@{ Windows = [long]30GB; Outros = [long]0 }; Raiz = 'C:'; Perfis = @('C:\Users\Ana'); Protegidas = @(); Segundos = 3; Arvore = $arvore
+       Grandes = @([pscustomobject]@{ Nome = 'ferias.mp4'; Caminho = 'C:\Users\Ana\Videos\ferias.mp4'; Pasta = 'C:\Users\Ana\Videos'; Tamanho = [long]4GB; Data = (Get-Date).AddDays(-400); Nuvem = $false })
+       Escondidos = @([pscustomobject]@{ Tipo = 'cache'; Icone = 'apps_20_regular'; Titulo = 'Cache de programação: npm'; Texto = 'Pacotes.'; Caminho = 'C:\Users\Ana\AppData\Local\npm-cache'; Tamanho = [long]2GB; Data = $null; Extra = $null; Incompleta = $false })
+       Programas = @(@{ Nome = 'Jogo X'; Tipo = 'Steam'; AppId = '10'; Tamanho = [long]60GB; Caminho = 'C:\Jogos\x' }, @{ Nome = 'Editor'; Tipo = 'Programa'; Tamanho = [long]1GB; Caminho = '' }) }
+}
+function Remove-ParaLixeira { param($Caminho, $Tamanho, $Regra) Add-Content $env:TPC2_FEITO "lixeira $Caminho"; @{ Ok = $true; Texto = 'Foi para a Lixeira.' } }
+function Test-PodeApagar { param($Caminho, $Perfis, $Sistema, $Programas, $Permitidos) $Caminho -like 'C:\Users\Ana\*' }
+'@
+function Wait-Analise { Wait-Ate { -not $Espaco.Rodando } }
+function Open-Espaco([switch]$SemAdmin) {
+    Reset-Feito; $Espaco.Clear()
+    $null = New-JanelaLigada "$tudoCerto`r`n$limpezaFalsa`r`n$espacoFalso" -SemAdmin:$SemAdmin
+    Show-Tela 'limpar'; Get-Lido limpar
+    $script:abertosNoExplorador = New-Object Collections.ArrayList
+    $Espaco.Explorar = { param($a) [void]$script:abertosNoExplorador.Add($a) }
+    Push-Botao (Get-PorNome 'O que ocupa espaço')
+}
+
+Teste 'espaco: a linha abre a analise, e Voltar devolve a tela Limpar' {
+    Open-Espaco; Wait-Analise
+    Assert-Texto 'O que ocupa espaço', 'ferias.mp4', 'Users', 'Sem acesso', 'Jogo X'
+    Verdade (@(Get-Textos) -match 'Não deu para abrir 1 pasta')
+    Push-Botao (Get-PorNome 'Voltar para Limpar')
+    Verdade (Get-PorNome 'O que ocupa espaço')
+}
+Teste 'espaco: mostra o andamento e cancelar chega a quem analisa' {
+    $env:TPC2_LENTO = '1'
+    try {
+        Open-Espaco
+        Wait-Ate { (Get-Textos) -contains 'Lendo pastas… 3 GB' }
+        Push-Botao (Get-PorNome 'Cancelar')
+        Wait-Analise
+        Verdade (@(Get-Textos) -match 'cancelada')
+    } finally { $env:TPC2_LENTO = '' }
+}
+Teste 'espaco: entra na pasta e volta um nivel' {
+    Open-Espaco; Wait-Analise
+    Push-Botao (Get-PorNome 'Ver o que tem em Users')
+    Assert-Texto 'Ana'
+    Push-Botao (Get-PorNome 'Pasta de cima')
+    Assert-Texto 'Users'
+}
+Teste 'espaco: abrir local usa o Explorador, sem mudar nada' {
+    Open-Espaco; Wait-Analise
+    Push-Botao (Get-PorNome 'Abrir local de ferias.mp4')
+    Igual '/select,"C:\Users\Ana\Videos\ferias.mp4"' ($script:abertosNoExplorador -join '|')
+}
+Teste 'espaco: apagar pede confirmacao e so entao manda para a Lixeira' {
+    Open-Espaco; Wait-Analise
+    Push-Botao (Get-PorNome 'Apagar ferias.mp4')
+    Verdade (@(Get-Textos $UI.Camada) -match 'Lixeira')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Mandar para a Lixeira' $UI.Camada)
+    Wait-Trabalho
+    Igual 'lixeira C:\Users\Ana\Videos\ferias.mp4' (Get-Feito)
+    Verdade (@(Get-Textos) -notcontains 'ferias.mp4')
+}
+Teste 'espaco: onde nao pode apagar nao ha botao, e sem administrador nada e apagado' {
+    Open-Espaco -SemAdmin; Wait-Analise
+    Verdade (-not (Get-PorNome 'Apagar Users'))
+    Push-Botao (Get-PorNome 'Apagar ferias.mp4')
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+    Igual 0 @(Get-Feito).Count
+}
+Teste 'espaco: jogo da Steam desinstala pela Steam, programa leva a tela Programas' {
+    Open-Espaco; Wait-Analise
+    Push-Botao (Get-PorNome 'Desinstalar Jogo X')
+    Igual 'steam://uninstall/10' ($script:abertosNoExplorador -join '|')
+    Push-Botao (Get-PorNome 'Desinstalar Editor')
+    Igual 'programas' $App.Tela
+}

@@ -43,6 +43,18 @@ Em notebook, os modos não mexem no plano de energia.
 
 Antes de mudar uma configuração, o TurboPC guarda o valor antigo. Em **Histórico**, **Desfazer** volta registro, serviços, tarefas agendadas, plano de energia e hibernação. Arquivos apagados na limpeza, programas removidos, reset de rede e ajustes do driver de vídeo não voltam. Os registros do desfazer ficam em `C:\ProgramData\TurboPC\desfazer`.
 
+## O que ocupa espaço
+
+Na tela **Limpar**, a linha **O que ocupa espaço** lê a unidade (sem mudar nada) e mostra:
+
+- quanto vai para Windows, programas, jogos, seus arquivos e dados de programas;
+- as pastas maiores, para entrar nelas uma a uma;
+- arquivos de 500 MB ou mais, com **Deixar só na nuvem** para os do OneDrive;
+- o que costuma passar despercebido: Docker, WSL, máquinas virtuais, Minecraft, caches de programação, registros gigantes, pontos de restauração;
+- os programas e jogos que mais pesam.
+
+A leitura leva de alguns segundos a cerca de um minuto, pode ser cancelada e para aos 10 minutos. Pasta que o Windows não deixa abrir aparece como "Sem acesso"; como administrador abrem mais. Apagar só existe nas pastas da pessoa e em outras unidades (e nos caches e registros que a análise apontou), nunca em pasta do Windows, de programa ou de jogo.
+
 ## Avisos que vale ler
 
 - **BitLocker ligado:** guarde a chave de recuperação antes de mexer na BIOS, no Modo de Segurança ou em reparo fora do Windows. O TurboPC avisa, mas nunca lê a chave.
@@ -53,7 +65,7 @@ Antes de mudar uma configuração, o TurboPC guarda o valor antigo. Em **Histór
 
 - Não desliga o Windows Update, o Defender nem o Firewall.
 - Não mexe em arquivos pessoais, senhas ou favoritos.
-- A janela 2.0 não tem a análise de espaço da 1.x (arquivos e pastas que mais ocupam).
+- Não apaga de vez o que você manda apagar na análise de espaço: vai para a Lixeira, e se não couber, nada é apagado.
 
 ## Sem janela (vários PCs)
 

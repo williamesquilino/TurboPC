@@ -1,4 +1,4 @@
-﻿# [parte] Limpar. Dados = @{ Itens; Liberado; Acoes = @{Limpar;Analisar} }
+﻿# [parte] Limpar. Dados = @{ Itens; Liberado; Acoes = @{Limpar;Remedir} }
 # Item = @{Id;Nome;Icone;Descricao;Aviso;Marcado;Tamanho (bytes)}; o medido de verdade traz também Medido, Parcial e Motivo
 
 function Format-Espaco([double]$Bytes) {
@@ -49,6 +49,9 @@ function Complete-Limpeza([double]$Liberado) {
 }
 
 function New-TelaLimpar([hashtable]$Dados) {
+    # a análise de espaço é uma subtela desta
+    if ($Espaco.Aberta) { New-TelaEspaco; return }
+
     $limpar = New-Botao 'Limpar' -Principal
     $limpar.Tag = @{ Dados = $Dados }
     Update-TotalDaLimpeza $limpar
@@ -102,13 +105,10 @@ function New-TelaLimpar([hashtable]$Dados) {
         $linha
     })
 
-    # sem a análise ligada, a linha não aparece
-    if (-not $Dados.Acoes.Analisar) { return }
-    $analisar = New-Botao 'Analisar'
-    Set-Nome $analisar 'Analisar o espaço do disco'
-    $analisar.Tag = $Dados
-    $analisar.add_Click({ Invoke-Acao $this.Tag 'Analisar' })
-    $espaco = New-Lista @(New-Linha -Icone 'hard_drive_20_regular' -Texto 'O que ocupa o disco' -Direita $analisar)
+    $ver = New-Botao 'Ver'
+    Set-Nome $ver 'O que ocupa espaço'
+    $ver.add_Click({ Show-Espaco })
+    $espaco = New-Lista @(New-Linha -Icone 'hard_drive_20_regular' -Texto 'O que ocupa espaço' -Detalhe 'Pastas, arquivos, programas e jogos que mais pesam no disco' -Direita $ver)
     $espaco.Margin = '0,10,0,0'
     $espaco
 }

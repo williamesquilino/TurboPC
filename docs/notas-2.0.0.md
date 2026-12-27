@@ -6,6 +6,6 @@ TurboPC 2.0
 - Desfazer no Histórico.
 - Aviso quando o BitLocker está ligado.
 - Novo: -Atualizar, sem janela.
-- Saiu: a análise de arquivos e pastas que ocupam o disco.
+- "O que ocupa espaço", na tela Limpar: pastas, arquivos, programas e jogos que mais pesam.
 
 Os modos sem janela e os nomes dos .exe continuam os mesmos.
