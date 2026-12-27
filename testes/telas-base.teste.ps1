@@ -1,6 +1,6 @@
 ﻿# Base visual da 2.0: temas, ícones, controles e navegação. Não abre janela na tela e não altera o PC.
 $raizTelas = Join-Path (Split-Path $PSScriptRoot) 'src\telas'
-$partesTelas = 'tema', 'icones', 'controles', 'janela', 'previa'
+$partesTelas = @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa'
 foreach ($p in $partesTelas) { $f = Join-Path $raizTelas "$p.ps1"; if (Test-Path $f) { . $f } }
 $arqEstilos = Join-Path $raizTelas 'estilos.xaml'
 if (Test-Path $arqEstilos) { $EstilosXaml = [IO.File]::ReadAllText($arqEstilos) }
@@ -161,4 +161,136 @@ Teste 'ponto vermelho some quando nao ha problema' {
     Register-TelasExemplo; $null = New-Janela -SemMovimento
     Igual 'Visible' $UI.Ponto.Visibility
     Set-PontoReparar $false; Igual 'Collapsed' $UI.Ponto.Visibility
+}
+
+# ------------------------------------------------------------ as outras telas
+
+function Get-Arvore($Elemento) {
+    $Elemento
+    foreach ($f in [Windows.LogicalTreeHelper]::GetChildren($Elemento)) { if ($f -is [Windows.DependencyObject]) { Get-Arvore $f } }
+}
+function Get-Textos { @(Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object Text) }
+function Get-PorNome([string]$Nome, $Onde = $UI.Conteudo.Content) {
+    Get-Arvore $Onde | Where-Object { $_ -is [Windows.Controls.Primitives.ButtonBase] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq $Nome } | Select-Object -First 1
+}
+function Push-Botao($b) { $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+
+# Id, descrição e aviso de cada tarefa, lidos do código da biblioteca sem executá-lo
+function Get-TarefasDaBiblioteca {
+    foreach ($f in Get-ChildItem (Join-Path (Split-Path $raizTelas) 'biblioteca') -Filter tarefas-*.ps1) {
+        $ast = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+        foreach ($h in $ast.FindAll({ param($a) $a -is [Management.Automation.Language.HashtableAst] }, $true)) {
+            $par = @{}
+            foreach ($kv in $h.KeyValuePairs) {
+                $v = $kv.Item2.Find({ param($a) $a -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)
+                # valor que depende do PC (ex.: aviso só em notebook) não é texto fixo para conferir
+                $par[$kv.Item1.Value] = if ($v -and "$($kv.Item2.Extent.Text)" -notlike '$(*') { $v.Value }
+            }
+            if ($par.Id -and $par.Cat) { [pscustomobject]@{ Id = $par.Id; Desc = $par.Desc; Aviso = $par.Warn } }
+        }
+    }
+}
+
+Teste 'as 59 tarefas aparecem, cada uma em uma tela so, com descricao e aviso na dica' {
+    $biblioteca = @(Get-TarefasDaBiblioteca)
+    Igual 59 $biblioteca.Count
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
+    $vistas = @(foreach ($id in @($Telas.Keys)) {
+        Show-Tela $id
+        foreach ($e in Get-Arvore $UI.Conteudo.Content) {
+            $marca = [Windows.Automation.AutomationProperties]::GetAutomationId($e)
+            if ($marca -like 'tarefa:*') { [pscustomobject]@{ Id = $marca.Substring(7); Tela = $id; Dica = [Windows.Automation.AutomationProperties]::GetHelpText($e) } }
+        }
+    })
+    Igual '' (@($vistas | Group-Object Id | Where-Object Count -gt 1 | ForEach-Object Name) -join ',')
+    Igual (($biblioteca.Id | Sort-Object) -join ',') (($vistas.Id | Sort-Object) -join ',')
+    foreach ($t in $biblioteca) {
+        $dica = ($vistas | Where-Object Id -eq $t.Id).Dica
+        if (-not $dica.Contains($t.Desc)) { throw "$($t.Id): dica sem a descrição" }
+        if ($t.Aviso -and -not $dica.Contains($t.Aviso)) { throw "$($t.Id): dica sem o aviso" }
+    }
+}
+Teste 'as ferramentas de reparo ficam em Reparar, recolhidas' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento; Show-Tela 'reparar'
+    $linha = Get-Arvore $UI.Conteudo.Content | Where-Object { [Windows.Automation.AutomationProperties]::GetAutomationId($_) -eq 'tarefa:sfc' }
+    $p = $linha; while ($p -and $p.Visibility -eq 'Visible') { $p = $p.Parent }
+    Verdade $p
+    Push-Botao (Get-PorNome 'Ferramentas'); Igual 'Visible' $p.Visibility
+}
+Teste 'cada tela recebe os dados de fora' {
+    foreach ($n in 'Inicio', 'Reparar', 'Limpar', 'Desempenho', 'Jogos', 'Windows', 'Programas', 'Historico', 'Config') {
+        Verdade (Get-Command "New-Tela$n").Parameters.ContainsKey('Dados')
+    }
+    foreach ($f in Get-ChildItem $raizTelas -Filter tela-*.ps1) {
+        Igual '' (@([regex]::Matches([IO.File]::ReadAllText($f.FullName), '\$Previa\w*') | ForEach-Object Value) -join ',')
+    }
+}
+Teste 'mapa de icones das verificacoes' {
+    foreach ($n in 'disco', 'reiniciar', 'energia', 'telaazul') {
+        $i = Get-IconeDaVerificacao $n
+        Verdade $Icones.ContainsKey($i); Verdade ($i -ne 'info_20_regular')
+    }
+    Igual 'info_20_regular' (Get-IconeDaVerificacao 'nome que nao existe')
+    Igual 'info_20_regular' (Get-IconeDaVerificacao '')
+}
+Teste 'confirmacao prende o teclado, Esc cancela e a acao so roda ao confirmar' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
+    $feito = @{ Vezes = 0 }
+    $origem = $UI.BotaoMenu
+    Show-Confirmacao -Titulo 'Apagar?' -Texto 'Não dá para desfazer.' -Acao 'Apagar' -Origem $origem -Argumento $feito -AoConfirmar { param($f) $f.Vezes++ }
+    Igual 'Visible' $UI.Camada.Visibility
+    Igual $false $UI.Conteudo.IsEnabled; Igual $false $UI.Menu.IsEnabled
+    $caixa = $App.Confirmacao.Caixa
+    Igual 'Cycle' ([Windows.Input.KeyboardNavigation]::GetTabNavigation($caixa))
+    Verdade ([object]::ReferenceEquals($origem, $App.Confirmacao.Origem))
+    Verdade (Invoke-Tecla 'Escape')
+    Igual 'Collapsed' $UI.Camada.Visibility; Verdade $UI.Conteudo.IsEnabled; Igual 0 $feito.Vezes
+    Show-Confirmacao -Titulo 'Apagar?' -Texto 'x' -Acao 'Apagar' -Origem $origem -Argumento $feito -AoConfirmar { param($f) $f.Vezes++ }
+    Push-Botao (Get-PorNome 'Cancelar' $UI.Camada); Igual 0 $feito.Vezes
+    Show-Confirmacao -Titulo 'Apagar?' -Texto 'x' -Acao 'Apagar' -Origem $origem -Argumento $feito -AoConfirmar { param($f) $f.Vezes++ }
+    Push-Botao (Get-PorNome 'Apagar' $UI.Camada); Igual 1 $feito.Vezes; Igual 'Collapsed' $UI.Camada.Visibility
+}
+Teste 'chave com aviso pede confirmacao antes de ligar' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento; Show-Tela 'desempenho'
+    $c = Get-PorNome 'Fechar navegadores de verdade'
+    $c.IsChecked = $true; Push-Botao $c
+    Igual $false $c.IsChecked; Igual 'Visible' $UI.Camada.Visibility
+    Push-Botao (Get-PorNome 'Ligar' $UI.Camada); Verdade $c.IsChecked
+}
+Teste 'reparar mostra nao verificado com o motivo e tentar de novo' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
+    $Previa.reparar.Resultados = @(@{ Id = 'disco'; Nome = 'Disco'; Icone = 'disco'; Estado = 'naoverificado'; Texto = 'x'; Motivo = 'tempo' }
+                                   @{ Id = 'internet'; Nome = 'Internet'; Icone = 'internet'; Estado = 'certo'; Texto = 'x' })
+    Show-Tela 'reparar'; $t = Get-Textos
+    Verdade ($t -contains 'Não verificado'); Verdade ($t -contains 'Demorou demais'); Verdade (Get-PorNome 'Tentar de novo: Disco')
+    Verdade (-not ($t -contains 'Tudo certo'))
+    Show-Tela 'inicio'; Verdade (-not ((Get-Textos) -contains 'Tudo certo'))
+}
+Teste 'tudo certo so quando tudo foi verificado, e sem causa nunca diz tudo certo' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
+    $Previa.reparar.Resultados = @(@{ Id = 'internet'; Nome = 'Internet'; Icone = 'internet'; Estado = 'certo'; Texto = 'x' })
+    Show-Tela 'reparar'; Verdade ((Get-Textos) -contains 'Tudo certo')
+    Igual 'Collapsed' $UI.Ponto.Visibility
+    $Previa.reparar.SemCausa = $true
+    Show-Tela 'reparar'; $t = Get-Textos
+    Verdade ($t -contains 'Não achamos a causa'); Verdade (-not ($t -contains 'Tudo certo'))
+    $Previa.reparar.SemCausa = $false; $Previa.reparar.Resultados = @()
+    Show-Tela 'reparar'; Verdade (-not ((Get-Textos) -contains 'Tudo certo'))
+}
+Teste 'cada resultado de correcao tem o seu texto e proximo passo' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
+    $Previa.reparar.Resultados = @(Get-ResultadosDeCorrecao)
+    Show-Tela 'reparar'; $t = Get-Textos
+    foreach ($esperado in 'Resolvido', 'Não resolveu. Confira o cabo de rede', 'Falta reiniciar', 'Aplicado, falta testar') { if ($t -notcontains $esperado) { throw "faltou '$esperado'" } }
+    foreach ($b in 'Tentar de novo: Internet', 'Reiniciar: Rede', 'Procurar atualizações: Atualizações') { if (-not (Get-PorNome $b)) { throw "faltou o botão $b" } }
+}
+Teste 'controles com nome para leitor de tela' {
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
+    foreach ($id in @($Telas.Keys)) {
+        Show-Tela $id
+        foreach ($e in Get-Arvore $UI.Conteudo.Content) {
+            if ($e -isnot [Windows.Controls.Primitives.ButtonBase] -and $e -isnot [Windows.Controls.TextBox] -and $e -isnot [Windows.Controls.ComboBox]) { continue }
+            if (-not [Windows.Automation.AutomationProperties]::GetName($e)) { throw "${id}: $($e.GetType().Name) sem nome" }
+        }
+    }
 }

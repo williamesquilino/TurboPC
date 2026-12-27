@@ -225,4 +225,175 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <!-- Caixa de marcar -->
+  <Style x:Key="Caixa" TargetType="CheckBox">
+    <Setter Property="Width" Value="22"/>
+    <Setter Property="Height" Value="22"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource Foco}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="Quadro" CornerRadius="7" BorderThickness="1" BorderBrush="{DynamicResource Texto2}" Background="Transparent">
+            <Path x:Name="Certo" Data="M 4,9 L 8,13 L 15,5.5" Stroke="{DynamicResource SobreAzul}" StrokeThickness="1.8" Visibility="Collapsed" SnapsToDevicePixels="False"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Quadro" Property="Background" Value="{DynamicResource Azul}"/>
+              <Setter TargetName="Quadro" Property="BorderBrush" Value="{DynamicResource Azul}"/>
+              <Setter TargetName="Certo" Property="Visibility" Value="Visible"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Cartão de modo: um escolhido por vez -->
+  <Style x:Key="CartaoModo" TargetType="RadioButton">
+    <Setter Property="Background" Value="{DynamicResource Cartao}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Linha}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Texto}"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource Foco}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="6,15" SnapsToDevicePixels="True">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsChecked" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Azul}"/></Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <!-- Linha inteira clicável: "Mostrar mais" e "Ferramentas" -->
+  <Style x:Key="BotaoLinha" TargetType="Button">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{DynamicResource Texto}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource Foco}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Fundo" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Fundo" Property="Background" Value="{DynamicResource Selecao}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Abas -->
+  <Style x:Key="Abas" TargetType="TabControl">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TabControl">
+          <StackPanel KeyboardNavigation.TabNavigation="Local">
+            <TabPanel IsItemsHost="True" Margin="0,0,0,12" KeyboardNavigation.TabIndex="1"/>
+            <ContentPresenter ContentSource="SelectedContent" KeyboardNavigation.TabIndex="2"/>
+          </StackPanel>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Aba" TargetType="TabItem">
+    <Setter Property="Foreground" Value="{DynamicResource Texto2}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource Foco}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TabItem">
+          <Border Background="Transparent" Padding="12,6,12,0">
+            <StackPanel>
+              <ContentPresenter ContentSource="Header" HorizontalAlignment="Center"/>
+              <Border x:Name="Risco" Height="3" CornerRadius="1.5" Margin="0,6,0,0" Width="18" Background="Transparent"/>
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Texto}"/></Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter Property="Foreground" Value="{DynamicResource Texto}"/>
+              <Setter TargetName="Risco" Property="Background" Value="{DynamicResource Azul}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Campo de pesquisa; o texto de exemplo vem em Tag -->
+  <Style x:Key="Busca" TargetType="TextBox">
+    <Setter Property="Height" Value="36"/>
+    <Setter Property="Foreground" Value="{DynamicResource Texto}"/>
+    <Setter Property="CaretBrush" Value="{DynamicResource Texto}"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Border x:Name="Quadro" CornerRadius="9" BorderThickness="1" BorderBrush="{DynamicResource Borda}" Background="{DynamicResource Cartao}">
+            <Grid Margin="34,0,10,0">
+              <TextBlock x:Name="Exemplo" Text="{TemplateBinding Tag}" Foreground="{DynamicResource Texto2}" VerticalAlignment="Center" Margin="2,0,0,0" Visibility="Collapsed" IsHitTestVisible="False"/>
+              <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Text" Value=""><Setter TargetName="Exemplo" Property="Visibility" Value="Visible"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Quadro" Property="BorderBrush" Value="{DynamicResource Azul}"/>
+              <Setter TargetName="Quadro" Property="BorderThickness" Value="2"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Caixa de escolha -->
+  <Style x:Key="ItemDaEscolha" TargetType="ComboBoxItem">
+    <Setter Property="Foreground" Value="{DynamicResource Texto}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ComboBoxItem">
+          <Border x:Name="Fundo" CornerRadius="6" Padding="10,7" Background="Transparent"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Fundo" Property="Background" Value="{DynamicResource Selecao}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Escolha" TargetType="ComboBox">
+    <Setter Property="Height" Value="34"/>
+    <Setter Property="MinWidth" Value="180"/>
+    <Setter Property="Foreground" Value="{DynamicResource Texto}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource Foco}"/>
+    <Setter Property="ItemContainerStyle" Value="{StaticResource ItemDaEscolha}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ComboBox">
+          <Grid>
+            <Border CornerRadius="9" BorderThickness="1" BorderBrush="{DynamicResource Borda}" Background="{DynamicResource Cartao}"/>
+            <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="12,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <Path Data="M 0,0 L 4,4 L 8,0" Stroke="{DynamicResource Texto2}" StrokeThickness="1.2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" IsHitTestVisible="False"/>
+            <ToggleButton Focusable="False" Opacity="0" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+            <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" StaysOpen="False">
+              <Border Background="{DynamicResource Cartao}" BorderBrush="{DynamicResource Borda}" BorderThickness="1" CornerRadius="9" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+              </Border>
+            </Popup>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>

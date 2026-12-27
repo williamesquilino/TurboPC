@@ -44,6 +44,7 @@ function Set-Menu([bool]$Aberto) {
 
 # Devolve $true quando a tecla foi usada
 function Invoke-Tecla([string]$Tecla) {
+    if ($Tecla -eq 'Escape' -and $App.Confirmacao) { Close-Confirmacao; return $true }
     if ($Tecla -eq 'Escape' -and $App.MenuAberto) { Set-Menu $false; return $true }
     $false
 }
@@ -122,6 +123,7 @@ function New-Janela {
     param([switch]$SemMovimento)
     $App.Leve = [bool]$SemMovimento -or (Test-ModoLeve)
     $App.MenuAberto = $false
+    $App.Confirmacao = $null
     $UI.Clear()
     $UI.Itens = @{}
     $xaml = @'
@@ -157,12 +159,13 @@ function New-Janela {
             Background="{DynamicResource Fundo}" BorderBrush="{DynamicResource Linha}">
       <ScrollViewer x:Name="Conteudo" VerticalScrollBarVisibility="Auto" Focusable="False"/>
     </Border>
+    <Grid x:Name="Camada" Grid.Row="1" Grid.ColumnSpan="2" Panel.ZIndex="10" Visibility="Collapsed"/>
   </Grid>
 </Window>
 '@
     $j = [Windows.Markup.XamlReader]::Parse($xaml)
     $App.Janela = $j
-    foreach ($n in 'Raiz', 'Menu', 'MenuItens', 'MenuFim', 'Conteudo', 'BotaoMenu', 'BotaoTema', 'BotaoMinimizar', 'BotaoMaximizar', 'BotaoFechar') {
+    foreach ($n in 'Raiz', 'Camada', 'Menu', 'MenuItens', 'MenuFim', 'Conteudo', 'BotaoMenu', 'BotaoTema', 'BotaoMinimizar', 'BotaoMaximizar', 'BotaoFechar') {
         $UI[$n] = $j.FindName($n)
     }
     Set-Tema (Get-TemaDoWindows)

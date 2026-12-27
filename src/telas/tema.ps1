@@ -2,7 +2,7 @@
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
 # Estado da janela. Hashtable para valer em qualquer escopo (o executor de testes carrega as partes dentro de um bloco).
-$App = @{ Janela = $null; Leve = $false; Tela = 'inicio'; Tema = 'claro'; MenuAberto = $false; Visita = 0 }
+$App = @{ Janela = $null; Leve = $false; Tela = 'inicio'; Tema = 'claro'; MenuAberto = $false; Visita = 0; Confirmacao = $null; TemaEscolhido = 'windows' }
 
 $TemaNomes = 'Janela', 'Fundo', 'Cartao', 'Linha', 'Texto', 'Texto2', 'Azul', 'SobreAzul', 'Selecao', 'Borda', 'Erro', 'Alerta', 'Certo', 'Barra'
 $TemaCores = @{
