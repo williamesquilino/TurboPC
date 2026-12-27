@@ -1,58 +1,23 @@
-﻿# [parte] Ordem das partes: o build.ps1 junta tudo nesta ordem e gera o TurboPC.ps1 da raiz.
+﻿# [parte] Entrada do TurboPC: o build.ps1 junta tudo e gera o TurboPC.ps1 da raiz (que vira o TurboPC.exe).
+# A lista das partes da janela, do motor e da biblioteca existe só no TurboPC2.main.ps1:
+#   #partes <arquivo> <pasta>   inclui as partes dessa pasta que o arquivo lista
+#   #janela <arquivo>           inclui o arquivo inteiro (sem a versão própria dele: vale a do cabeçalho)
 #include core/cabecalho.ps1
-#include core/elevacao.ps1
-#include biblioteca/base.ps1
-#include biblioteca/tarefas-limpeza.ps1
-#include biblioteca/tarefas-desempenho.ps1
-#include biblioteca/tarefas-privacidade.ps1
-#include biblioteca/tarefas-jogos.ps1
-#include biblioteca/tarefas-ajustes.ps1
-#include biblioteca/tarefas-reparo.ps1
-#include biblioteca/modos.ps1
-#include biblioteca/estado.ps1
-#include biblioteca/execucao.ps1
-#include diagnostico/base.ps1
-#include diagnostico/verificacoes-sistema.ps1
-#include diagnostico/verificacoes-rede-som.ps1
-#include diagnostico/verificacoes-saude.ps1
-#include diagnostico/temperatura-cpu.ps1
-#include diagnostico/lentidao-causas.ps1
-#include diagnostico/lentidao-coleta.ps1
-#include diagnostico/execucao.ps1
-#include diagnostico/correcoes.ps1
-#include diagnostico/reparo-completo.ps1
-#include diagnostico/relatorio.ps1
-#include core/linha-de-comando.ps1
-#include dados/base.ps1
-#include dados/limpeza.ps1
-#include dados/jogos.ps1
-#include dados/programas.ps1
-#include dados/historico.ps1
-#include dados/config.ps1
-#include dados/fim.ps1
-#include interface/xaml/janela-e-estilos.xaml
-#include interface/xaml/painel.xaml
-#include interface/xaml/espaco.xaml
-#include interface/xaml/personalizar.xaml
-#include interface/xaml/programas.xaml
-#include interface/xaml/historico.xaml
-#include interface/xaml/rodape.xaml
-#include interface/janela.ps1
-#include interface/cartoes.ps1
-#include interface/uso-do-pc.ps1
-#include interface/modos.ps1
-#include interface/inicializacao.ps1
-#include interface/painel.ps1
-#include interface/relatorio.ps1
-#include interface/monitor.ps1
-#include interface/espaco-analise.ps1
-#include interface/espaco-tela.ps1
-#include interface/fps.ps1
-#include interface/lentidao.ps1
-#include interface/programas.ps1
-#include interface/execucao.ps1
-#include interface/revisao.ps1
 #include interface/atualizacao.ps1
-#include interface/historico.ps1
-#include interface/aplicar.ps1
-#include interface/eventos.ps1
+# a atualização deixa o .exe antigo como .old, que some na abertura seguinte
+if ($IsCompiled) { Remove-SobraDeAtualizacao (Split-Path $ExePath) }
+if ($Atualizar) { exit (Invoke-ModoAtualizar -Atual $AppVersion -Pasta (Split-Path $ExePath) -Compilado $IsCompiled) }
+
+# ---------------------------------------------------------------- sem janela
+if ($List -or $Verificar -or $Auto) {
+#include core/elevacao.ps1
+#partes TurboPC2.main.ps1 biblioteca
+#partes TurboPC2.main.ps1 diagnostico
+#include core/linha-de-comando.ps1
+}
+
+# ---------------------------------------------------------------- janela
+# nada acima consulta o PC neste caminho: a janela aparece antes de qualquer leitura
+. {
+#janela TurboPC2.main.ps1
+}
