@@ -32,9 +32,10 @@ function New-AbaInstalar([hashtable]$Dados) {
     $instalar.add_Click({ Invoke-Acao $this.Tag 'Instalar' @($this.Tag.Catalogo | Where-Object Marcado) })
 
     $busca = New-Busca 'Pesquisar programa'
-    $lista = New-Lista @(foreach ($p in $Dados.Catalogo) {
+    $lista = New-ListaAosPoucos $Dados.Catalogo -Contexto @{ Botao = $instalar; Busca = $busca.Texto } -Linha {
+        param($p, $c)
         $caixa = New-Caixa $p.Nome -Marcada:([bool]$p.Marcado)
-        $caixa.Tag = @{ Item = $p; Botao = $instalar }
+        $caixa.Tag = @{ Item = $p; Botao = $c.Botao }
         $caixa.add_Click({ $t = $this.Tag; $t.Item.Marcado = [bool]$this.IsChecked; Update-BotaoInstalar $t.Botao })
         $direita = $caixa
         if ($p.Instalado) {
@@ -47,8 +48,10 @@ function New-AbaInstalar([hashtable]$Dados) {
         $linha = New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Dica $p.Dica -Direita $direita
         Set-Dica $caixa $p.Dica
         $linha.Uid = $p.Nome
+        # quem chega depois de a pessoa ter digitado já entra filtrado
+        if ($p.Nome.IndexOf($c.Busca.Text, [StringComparison]::CurrentCultureIgnoreCase) -lt 0) { $linha.Visibility = 'Collapsed' }
         $linha
-    })
+    }
     $busca.Texto.Tag = $busca.Texto.Tag   # o texto de exemplo continua em Tag
     $busca.Texto.Resources['lista'] = $lista.Child
     $busca.Texto.add_TextChanged({
@@ -72,7 +75,8 @@ function New-TelaProgramas([hashtable]$Dados) {
     }
     New-Cabecalho 'Programas' $direita
 
-    $instalados = New-Lista @(foreach ($p in $Dados.Instalados) {
+    $instalados = New-ListaAosPoucos $Dados.Instalados -Contexto $Dados -Linha {
+        param($p, $Dados)
         $d = New-Object Windows.Controls.StackPanel
         $d.Orientation = 'Horizontal'
         $tam = New-Texto $p.Tamanho -Tamanho 12 -Cor 'Texto2'
@@ -87,9 +91,10 @@ function New-TelaProgramas([hashtable]$Dados) {
         })
         [void]$d.Children.Add($tam); [void]$d.Children.Add($x)
         New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita $d
-    })
-    $inicializacao = New-Lista @(foreach ($p in $Dados.Inicializacao) { New-LinhaInicializacao $p $Dados })
-    $emUso = New-Lista @(foreach ($p in $Dados.EmUso) {
+    }
+    $inicializacao = New-ListaAosPoucos $Dados.Inicializacao -Contexto $Dados -Linha { param($p, $Dados) New-LinhaInicializacao $p $Dados }
+    $emUso = New-ListaAosPoucos $Dados.EmUso -Contexto $Dados -Linha {
+        param($p, $Dados)
         $d = New-Object Windows.Controls.StackPanel
         $d.Orientation = 'Horizontal'
         [void]$d.Children.Add((New-Texto $p.Memoria -Tamanho 12 -Cor 'Texto2'))
@@ -106,7 +111,8 @@ function New-TelaProgramas([hashtable]$Dados) {
             })
             [void]$d.Children.Add($x)
         }
-        New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita $d })
+        New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita $d
+    }
 
     New-Abas -Nome 'Programas' -Abas @(
         @{ Nome = 'Instalados'; Itens = @($instalados) }
