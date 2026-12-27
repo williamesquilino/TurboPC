@@ -50,11 +50,34 @@
         } catch { $false } finally { $c.Close() }
     }
 
+    # a página de teste da Microsoft, pelo proxy do sistema: em rede com proxy o DNS e a porta direta podem falhar à toa
+    function Test-PaginaInternet([string]$Endereco) {
+        try {
+            $pedido = [Net.HttpWebRequest]::Create($Endereco)
+            $pedido.Timeout = 4000
+            $pedido.Proxy = [Net.WebRequest]::GetSystemWebProxy()
+            $pedido.Proxy.Credentials = [Net.CredentialCache]::DefaultCredentials
+            $pedido.CachePolicy = New-Object Net.Cache.RequestCachePolicy ([Net.Cache.RequestCacheLevel]::NoCacheNoStore)
+            $resposta = $pedido.GetResponse()
+            try { (New-Object IO.StreamReader $resposta.GetResponseStream()).ReadToEnd() -match 'Microsoft Connect Test' } finally { $resposta.Close() }
+        } catch { $false }
+    }
+
+    function Test-SaidaInternet([scriptblock]$Dns, [scriptblock]$Porta, [scriptblock]$Pagina) {
+        $nome = [bool](& $Dns)
+        $saida = $nome -and (& $Porta)
+        if (-not $saida -and (& $Pagina)) { $nome = $true; $saida = $true }
+        @{ Dns = $nome; Saida = $saida }
+    }
+
     Add-Verificacao -Id internet -Nome 'Internet' -Icone globe_20_regular -Limite 15 -Coletar {
         $rede = Get-EstadoRede @(Get-Adaptadores)
-        $dns = $rede.Ip -and (Test-Dns 'www.msftconnecttest.com')
-        $saida = $dns -and (Test-Porta 'www.msftconnecttest.com' 80)
-        @{ Adaptador = $rede.Adaptador; Ip = $rede.Ip; Dns = $dns; Saida = $saida; Dominio = Test-PcEmDominio }
+        $teste = @{ Dns = $false; Saida = $false }
+        if ($rede.Ip) {
+            $teste = Test-SaidaInternet -Dns { Test-Dns 'www.msftconnecttest.com' } -Porta { Test-Porta 'www.msftconnecttest.com' 80 } `
+                -Pagina { Test-PaginaInternet 'http://www.msftconnecttest.com/connecttest.txt' }
+        }
+        @{ Adaptador = $rede.Adaptador; Ip = $rede.Ip; Dns = $teste.Dns; Saida = $teste.Saida; Dominio = Test-PcEmDominio }
     } -Avaliar {
         param($d)
         $texto, $correcao =
@@ -144,6 +167,9 @@
         foreach ($e in $Eventos) { if ($e.Id -eq 20 -and (-not $sucesso[$e.Pacote] -or $e.Data -gt $sucesso[$e.Pacote])) { @{ Codigo = $e.Codigo; Pacote = $e.Pacote } } }
     }
 
+    # apps da Store aparecem no Windows Update com o código do produto na frente do nome
+    $Global:PacoteDaLoja = '^[9X][A-Z0-9]{11}-'
+
     Add-Verificacao -Id atualizacoes -Nome 'Atualizações' -Icone arrow_sync_20_regular -Limite 15 -Coletar {
         $eventos = @(foreach ($e in Get-Eventos -Max 1000 -Filtro @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = (Get-Date).AddDays(-30) }) {
             $campos = @{}
@@ -154,7 +180,10 @@
         @{ Falhas = @(Select-FalhasSemSucesso $eventos); Build = [int]$cv.CurrentBuildNumber; Dominio = Test-PcEmDominio }
     } -Avaliar {
         param($d)
-        $repetidas = @($d.Falhas | Where-Object { $_ } | Group-Object { $_.Pacote } | Where-Object { $_.Count -ge 3 })
+        $falhas = @($d.Falhas | Where-Object { $_ })
+        # falha de app da Store não é defeito do Windows Update: só aparece no detalhe
+        $loja = @($falhas | Where-Object { $_.Pacote -match $Global:PacoteDaLoja } | Group-Object { $_.Pacote })
+        $repetidas = @($falhas | Where-Object { $_.Pacote -notmatch $Global:PacoteDaLoja } | Group-Object { $_.Pacote } | Where-Object { $_.Count -ge 3 })
         $velho = $d.Build -gt 0 -and $d.Build -lt 22000
         $textos = @(); $detalhes = @()
         if ($repetidas.Count) {
@@ -165,7 +194,12 @@
             $textos += 'O suporte gratuito do Windows 10 acabou'
             $detalhes += 'Sem o programa ESU (atualizações de segurança estendidas), o PC não recebe mais correções de segurança.'
         }
-        if (-not $textos.Count) { return New-Resultado -Id atualizacoes -Estado certo -Texto 'Nenhuma atualização falhando' -Dados $d }
+        foreach ($g in $loja) {
+            $linha = "Aplicativo da Store $($g.Name -replace $Global:PacoteDaLoja): $($g.Count) falha(s), código $($g.Group[-1].Codigo)"
+            if (@($g.Group | Where-Object { $_.Codigo -eq '0x80073d02' }).Count) { $linha += ' (estava aberto: feche o aplicativo e atualize pela Store)' }
+            $detalhes += $linha
+        }
+        if (-not $textos.Count) { return New-Resultado -Id atualizacoes -Estado certo -Texto 'Nenhuma atualização do Windows falhando' -Detalhe ($detalhes -join "`n") -Dados $d }
         if ($d.Dominio) { $detalhes += 'PC de empresa: as atualizações podem ser controladas pela TI.' }
         New-Resultado -Id atualizacoes -Estado atencao -Texto ($textos -join '. ') -Detalhe ($detalhes -join "`n") -Dados $d `
             -Correcao $(if ($repetidas.Count) { 'wureset' })

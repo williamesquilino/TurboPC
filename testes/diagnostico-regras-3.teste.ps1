@@ -99,9 +99,9 @@ function Pc([hashtable]$Troca = @{}) {
     $d
 }
 Teste 'equipamento: certo, sem bateria nem placa dedicada' { Igual 'certo' (Avaliar equipamento (Pc @{ DriverVideoDias = $null })).Estado }
-Teste 'equipamento: HD mecanico e pouca memoria sao urgentes' {
-    Igual 'urgente' (Avaliar equipamento (Pc @{ DiscoSistema = 'HDD' })).Estado
-    Igual 'urgente' (Avaliar equipamento (Pc @{ MemoriaGB = 3 })).Estado
+Teste 'equipamento: HD mecanico e pouca memoria sao atencao; sem driver de video e urgente' {
+    Igual 'atencao' (Avaliar equipamento (Pc @{ DiscoSistema = 'HDD' })).Estado
+    Igual 'atencao' (Avaliar equipamento (Pc @{ MemoriaGB = 3 })).Estado
     Igual 'urgente' (Avaliar equipamento (Pc @{ VideoBasico = $true })).Estado
 }
 Teste 'equipamento: limites de atencao do Painel' {

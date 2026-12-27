@@ -16,6 +16,16 @@ Teste 'as quatro estao registradas e nenhuma e sob demanda' {
     }
 }
 
+Teste 'icones das verificacoes existem na interface' {
+    $icones = [IO.File]::ReadAllText((Join-Path $raiz 'src\telas\icones.ps1'))
+    $faltam = @($Global:Verificacoes | Where-Object { $_.Icone -ne 'x' -and $icones -notmatch "'$($_.Icone)'" } | ForEach-Object { "$($_.Id):$($_.Icone)" })
+    Igual '' ($faltam -join ' ')
+}
+Teste 'icones das quatro primeiras' {
+    $i = foreach ($id in 'espaco', 'reinicio', 'desligamentos', 'telasazuis') { ($Global:Verificacoes | Where-Object { $_.Id -eq $id }).Icone }
+    Igual 'hard_drive_20_regular,arrow_sync_20_regular,power_20_regular,error_circle_20_filled' ($i -join ',')
+}
+
 Teste 'espaco: 8% e urgente' { $r = Avaliar espaco (Disco 8); Igual 'urgente,limpar' "$($r.Estado),$($r.Correcao)" }
 Teste 'espaco: 15% e atencao' { $r = Avaliar espaco (Disco 15); Igual 'atencao,limpar' "$($r.Estado),$($r.Correcao)" }
 Teste 'espaco: 40% e certo' { $r = Avaliar espaco (Disco 40); Igual 'certo,' "$($r.Estado),$($r.Correcao)" }

@@ -33,6 +33,23 @@ Teste 'internet: em PC de empresa nao e urgente e cita a TI' {
     Verdade ($r.Detalhe -match 'TI')
 }
 
+Teste 'saida: com DNS e porta funcionando nem tenta a pagina' {
+    $e = Test-SaidaInternet -Dns { $true } -Porta { $true } -Pagina { throw 'nao devia' }
+    Igual 'True,True' "$($e.Dns),$($e.Saida)"
+}
+Teste 'saida: atras de proxy, a pagina pelo proxy do sistema vale' {
+    foreach ($caso in @(@($false, $false), @($true, $false))) {
+        $dns = [scriptblock]::Create("`$$($caso[0])")
+        $e = Test-SaidaInternet -Dns $dns -Porta { $false } -Pagina { $true }
+        Igual 'True,True' "$($e.Dns),$($e.Saida)"
+    }
+}
+Teste 'saida: sem a pagina, continua acusando a primeira etapa' {
+    $e = Test-SaidaInternet -Dns { $true } -Porta { $false } -Pagina { $false }
+    Igual 'True,False' "$($e.Dns),$($e.Saida)"
+    $e = Test-SaidaInternet -Dns { $false } -Porta { throw 'sem dns nao testa porta' } -Pagina { $false }
+    Igual 'False,False' "$($e.Dns),$($e.Saida)"
+}
 Teste 'rede: so Wi-Fi conectado, adaptador virtual parado' {
     $e = Get-EstadoRede @((Placa $true $true $true '192.168.0.10'), (Placa $false $false $false))
     Igual 'True,True' "$($e.Adaptador),$($e.Ip)"
@@ -98,6 +115,24 @@ Teste 'atualizacoes: empresa cita a TI e nunca e urgente' {
     $r = Avaliar atualizacoes (Atu @((Falhou A), (Falhou A), (Falhou A)) -Build 19045 -Dominio $true)
     Igual 'atencao' $r.Estado
     Verdade ($r.Detalhe -match 'TI')
+}
+function Loja([string]$Codigo = '0x80073d02') { @{ Codigo = $Codigo; Pacote = '9PLM9XGG6VKS-OpenAI.Codex' } }
+Teste 'atualizacoes: app da Store nao e falha do Windows Update' {
+    $r = Avaliar atualizacoes (Atu @((Loja), (Loja), (Loja), (Loja), (Loja)))
+    Igual 'certo,' (Resumir $r)
+    Verdade ($r.Detalhe -match 'OpenAI\.Codex' -and $r.Detalhe -notmatch '9PLM9XGG6VKS')
+    Verdade ($r.Detalhe -match 'feche o aplicativo e atualize pela Store')
+}
+Teste 'atualizacoes: Store com outro erro nao manda fechar o aplicativo' {
+    $r = Avaliar atualizacoes (Atu @((Loja '0x80240017')))
+    Igual 'certo' $r.Estado
+    Verdade ($r.Detalhe -match 'Store' -and $r.Detalhe -notmatch 'feche o aplicativo')
+}
+Teste 'atualizacoes: Windows e driver continuam valendo ao lado da Store' {
+    $r = Avaliar atualizacoes (Atu @((Loja), (Falhou 'Intel - Display - 31.0'), (Falhou 'Intel - Display - 31.0'), (Falhou 'Intel - Display - 31.0')))
+    Igual 'atencao,wureset' (Resumir $r)
+    Verdade ($r.Texto -match '^Uma atualização do Windows falhou 3 vezes')
+    Verdade ($r.Detalhe -match 'OpenAI\.Codex')
 }
 Teste 'atualizacoes: sucesso depois apaga as falhas do pacote' {
     $t = [datetime]'2026-12-01'
