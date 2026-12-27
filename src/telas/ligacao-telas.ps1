@@ -36,10 +36,10 @@ function New-TelaSemDados([string]$Titulo, [string]$Chave, $Erro) {
 
 # Mudança no PC: espera a vez, uma de cada vez
 function Start-Mudanca {
-    param([string]$Tipo, [scriptblock]$Corpo, [hashtable]$P = @{}, $Contexto, [scriptblock]$AoFim, [scriptblock]$AoRecado)
+    param([string]$Tipo, [scriptblock]$Corpo, [hashtable]$P = @{}, $Contexto, [scriptblock]$AoFim, [scriptblock]$AoRecado, [scriptblock]$AoPasso)
     if ($P.Keys -notcontains 'Log') { $P.Log = $Ligacao.Log }
     $texto = "param(`$P, `$Recados, `$Controle) if (`$P.Log) { `$Global:TLogFile = `$P.Log }`r`n& {$Corpo} `$P `$Recados `$Controle"
-    $null = Start-Trabalho -Tipo $Tipo -Corpo ([scriptblock]::Create($texto)) -P $P -ComBiblioteca -Contexto $Contexto -AoFim $AoFim -AoRecado $AoRecado
+    $null = Start-Trabalho -Tipo $Tipo -Corpo ([scriptblock]::Create($texto)) -P $P -ComBiblioteca -Contexto $Contexto -AoFim $AoFim -AoRecado $AoRecado -AoPasso $AoPasso
 }
 
 # ------------------------------------------------------------ Limpar
@@ -292,5 +292,84 @@ function Start-ModoReal([string]$Modo, [string]$Nome) {
         if ($Ligacao.Inicializacao) { Start-LeituraInicial }
     }
     Show-Tela $tela
+}
+
+# ------------------------------------------------------------ Jogos: equipamento e teste de FPS
+
+function Start-LeituraDosJogos {
+    Start-LeituraDeTela -Chave jogos -Corpo { Get-DadosDeJogos }
+}
+
+# A taxa do monitor não é trocada daqui: abre a tela do Windows
+function Get-EquipamentoDaTela($Lido) {
+    foreach ($e in $Lido.Equipamento) {
+        $i = @{ Id = $e.Id; Icone = $e.Icone; Texto = $e.Texto; Botao = $e.Botao }
+        if ($i.Id -eq 'hz' -and $i.Botao) { $i.Texto = "$($i.Texto) (vai até $($Lido.Monitor.HzMax) Hz)"; $i.Botao = 'Abrir configuração' }
+        $i
+    }
+    if ($Lido.Motivo) { @{ Id = 'semplaca'; Icone = 'info_20_regular'; Texto = "Placa de vídeo não verificada: $($Lido.Motivo)"; Botao = $null } }
+}
+
+function New-VistaDosJogos {
+    if ($Ligacao.Medindo) { New-Andamento 'Jogos' fps 'Preparando a medição…'; return }
+    $j = $Ligacao.Lido.jogos
+    if (-not $j) { Start-LeituraDosJogos }
+    New-VistaDosAjustes jogos 'Jogos' {
+        param($listas, $lido)
+        $j = $Ligacao.Lido.jogos
+        $equipamento = if (-not $j) { @{ Id = 'lendo'; Icone = 'developer_board_20_regular'; Texto = 'Lendo a placa de vídeo…'; Botao = $null } }
+            elseif ($j.Erro) { @{ Id = 'erro'; Icone = 'developer_board_20_regular'; Texto = "Placa de vídeo não verificada: $($j.Erro)"; Botao = $null } }
+            else { Get-EquipamentoDaTela $j }
+        $acoes = Get-AcoesDosAjustes
+        $acoes.Equipamento = { param($item) Invoke-Equipamento $item }
+        $dados = @{ Equipamento = @($equipamento); Principais = $listas.jogos.Principais; Extras = $listas.jogos.Extras; Acoes = $acoes
+                    Resumo = Get-ResumoDoModo 'Jogos' $lido }
+        New-TelaJogos -Dados $dados
+    }
+}
+
+function Invoke-Equipamento($Item) {
+    switch ($Item.Id) {
+        'driver' { & $Ligacao.Abrir $Ligacao.Lido.jogos.Placa.Link }
+        'hz' { & $Ligacao.Abrir 'ms-settings:display' }
+        'fps' { Confirm-FpsReal }
+    }
+}
+
+function Confirm-FpsReal {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Medir o FPS?' -Acao 'Medir' -AoConfirmar { Start-FpsReal } -Texto (
+        "Abra o jogo, num lugar que dê para repetir depois, e clique em Medir. Volte para o jogo: em 10 segundos começa a medição, de 30 segundos, com um aviso sonoro no começo e no fim.`n`n" +
+        'Na primeira vez o TurboPC baixa o medidor da Intel (PresentMon), que não mexe no jogo.')
+}
+
+# O medidor é o mesmo da 1.x; o que ele informa chega pela tabela de controle do trabalho
+function Start-FpsReal {
+    $p = @{ Medidor = $Ligacao.MedidorFps.ToString(); Parser = (Get-Item function:Get-FpsFromCsv).ScriptBlock.Ast.Extent.Text
+            Saida = Join-Path $env:TEMP "turbopc-fps-$PID.csv" }
+    $Ligacao.Medindo = $true
+    $Ligacao.Passo.fps = 'Preparando a medição…'
+    Start-Mudanca -Tipo fps -P $p -AoPasso {
+        param($t)
+        if ($t.Controle.FpsStatus) { $Ligacao.Passo.fps = $t.Controle.FpsStatus; if ($Ligacao.Legenda.fps) { $Ligacao.Legenda.fps.Text = $t.Controle.FpsStatus } }
+    } -Corpo {
+        param($P, $Recados, $Controle)
+        $null = & ([scriptblock]::Create($P.Medidor)) $Controle 10 30 $P.Saida (Find-Winget) $P.Parser
+        Remove-Item -LiteralPath $P.Saida -Force -ErrorAction SilentlyContinue
+        @{ Resultado = $Controle.FpsResult; Erro = $Controle.FpsError }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Medindo = $false
+        $Ligacao.Passo.Remove('fps')
+        if (-not $erro) { $erro = $fim.Erro }
+        Update-TelaAtual jogos
+        if ($erro -or -not $fim.Resultado) { Show-Aviso 'Não deu para medir o FPS' "$erro"; return }
+        $r = $fim.Resultado
+        $antes = @(Add-FpsHistory $r | Where-Object { $_.Game -eq $r.Game }) | Select-Object -Last 1
+        $texto = "$([int]$r.Avg) FPS em média, $([int]$r.Low1) no 1% mais baixo."
+        if ($antes) { $texto += " Na medição anterior: $([int]$antes.Avg) FPS. Até 3% de diferença é variação normal." }
+        Show-Aviso $r.Game $texto
+    }
+    Show-Tela jogos
 }
 

@@ -33,6 +33,8 @@ if (-not ($Exemplo -or $Foto -or $Medir)) {
 #include telas/previa.ps1
 #include telas/ligacao.ps1
 #include telas/ligacao-telas.ps1
+# o teste de FPS é o da 1.x
+#include interface/fps.ps1
 
 # dados das telas: também vão como texto para as outras threads
 #include dados/base.ps1

@@ -4,6 +4,8 @@ $raizTelas = Join-Path (Split-Path $PSScriptRoot) 'src\telas'
 foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao', 'ligacao-telas') {
     $f = Join-Path $raizTelas "$p.ps1"; if (Test-Path $f) { . $f }
 }
+$raizInterface = Join-Path (Split-Path $raizTelas) 'interface'
+. (Join-Path $raizInterface 'fps.ps1')
 $EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
 
 function Get-Arvore($Elemento) {
@@ -62,7 +64,7 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
 
 Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar,limpar,desempenho,windows' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar,desempenho,jogos,windows' ($Telas.Keys -join ',')
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -662,5 +664,49 @@ Teste 'Windows usa a mesma leitura' {
     New-JanelaDeAjustes
     Show-Tela 'windows'
     Assert-Texto 'Menos coleta de dados', 'Mostrar o tipo dos arquivos'
+}
+
+# ------------------------------------------------------------ Jogos
+
+$videoFalso = @'
+function Read-Video { @{ Placas = @([pscustomobject]@{ Name = 'NVIDIA GeForce Teste'; DriverVersion = '1'; CurrentRefreshRate = 60; CurrentHorizontalResolution = 1920; CurrentVerticalResolution = 1080 })
+                         Modos = @([pscustomobject]@{ HorizontalResolution = 1920; VerticalResolution = 1080; RefreshRate = 144 }) } }
+'@
+function New-JanelaDeJogos([string]$Video = $videoFalso) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$ajustesFalsos`r`nfunction Find-Winget { }`r`n$Video"
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"
+    Show-Tela 'jogos'; Get-Lido chaves; Get-Lido jogos
+}
+Teste 'jogos mostra placa e monitor lidos; a taxa abre o Windows e nao troca sozinho' {
+    New-JanelaDeJogos
+    Assert-Texto 'NVIDIA GeForce Teste', 'Monitor em 60 Hz (vai até 144 Hz)', 'Teste de FPS'
+    Push-Botao (Get-PorNome 'Abrir configuração: Monitor em 60 Hz (vai até 144 Hz)')
+    Push-Botao (Get-PorNome 'Baixar driver: NVIDIA GeForce Teste')
+    Igual 'ms-settings:display' $abertos[0]
+    Verdade ($abertos[1] -like 'http*')
+    Igual 0 @(Get-Feito).Count
+}
+Teste 'video que nao responde aparece como nao verificado, sem botao de driver' {
+    New-JanelaDeJogos 'function Read-Video { }'
+    Verdade (@(Get-Textos | Where-Object { $_ -like 'Placa de vídeo não verificada*' }).Count)
+    Assert-Texto 'Teste de FPS'
+}
+Teste 'teste de FPS confirma, mede fora da janela com o medidor injetado e guarda o historico' {
+    New-JanelaDeJogos
+    $arquivoAntes = $Global:FpsFile
+    $Global:FpsFile = Join-Path $env:TEMP "tpc2-fps-$PID.json"; Remove-Item $Global:FpsFile -ErrorAction SilentlyContinue
+    try {
+        $Ligacao.MedidorFps = { param($sync, $Delay, $Seconds) $sync.FpsStatus = "Medindo de mentira $Seconds s"; Start-Sleep -Milliseconds 500
+            $sync.FpsResult = [pscustomobject]@{ Game = 'JogoTeste'; Avg = 120.0; Low1 = 90.0; Date = (Get-Date).ToString('s') } }
+        Push-Botao (Get-PorNome 'Medir: Teste de FPS')
+        Verdade (-not (Test-Ocupado))
+        Push-Botao (Get-PorNome 'Medir' $UI.Camada)
+        Wait-Ate { (Get-Textos) -contains 'Medindo de mentira 30 s' }
+        Wait-Trabalho
+        Assert-Texto 'Teste de FPS'
+        Verdade ((Get-Textos $UI.Camada) -contains '120 FPS em média, 90 no 1% mais baixo.')
+        Igual 1 @(Get-FpsHistory).Count
+    } finally { Remove-Item $Global:FpsFile -ErrorAction SilentlyContinue; $Global:FpsFile = $arquivoAntes }
 }
 

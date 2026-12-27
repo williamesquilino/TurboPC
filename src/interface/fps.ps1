@@ -85,6 +85,16 @@ function Get-FpsHistory {
     @()
 }
 
+# Guarda a medição nova e devolve as anteriores
+function Add-FpsHistory($r) {
+    $hist = @(Get-FpsHistory)
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $Global:FpsFile) -Force | Out-Null
+        ConvertTo-Json -InputObject @(@($hist) + @($r) | Select-Object -Last 100) -Depth 3 | Set-Content -Path $Global:FpsFile -Encoding UTF8
+    } catch {}
+    $hist
+}
+
 function Start-FpsTest {
     if ($sync.UpdateBusy -and $sync.UpdateDone) { Complete-UpdateCheck }
     if ($sync.FpsBusy) { return }
@@ -111,11 +121,7 @@ function Complete-FpsTest {
         return
     }
     $r = $sync.FpsResult
-    $hist = @(Get-FpsHistory)
-    try {
-        New-Item -ItemType Directory -Path (Split-Path $Global:FpsFile) -Force | Out-Null
-        ConvertTo-Json -InputObject @(@($hist) + @($r) | Select-Object -Last 100) -Depth 3 | Set-Content -Path $Global:FpsFile -Encoding UTF8
-    } catch {}
+    $hist = @(Add-FpsHistory $r)
     Write-TLog ("Teste de FPS: {0} | média {1} | 1% baixo {2} | {3} quadros em {4} s" -f $r.Game, $r.Avg, $r.Low1, $r.Frames, $r.Seconds) 'OK'
     $ui.StatusText.Text = "Teste de FPS concluído: $($r.Game), $([int]$r.Avg) FPS."
     Render-FpsResult $r $hist

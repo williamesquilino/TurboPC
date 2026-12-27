@@ -21,6 +21,7 @@ function Initialize-Ligacao {
     # das outras telas: o que já foi lido, as leituras em curso e o passo de quem demora
     $Ligacao.Lido = @{}; $Ligacao.Lendo = @{}; $Ligacao.Passo = @{}; $Ligacao.Legenda = @{}
     $Ligacao.Config = $Global:ArquivoConfig
+    $Ligacao.MedidorFps = $fpsWorker
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -567,6 +568,7 @@ function Register-TelasReais {
     Register-Tela -Id reparar -Nome 'Reparar' -Icone wrench -Construir { New-VistaDoReparar }
     Register-Tela -Id limpar -Nome 'Limpar' -Icone broom -Construir { New-VistaDoLimpar }
     Register-Tela -Id desempenho -Nome 'Desempenho' -Icone top_speed -Construir { New-VistaDoDesempenho }
+    Register-Tela -Id jogos -Nome 'Jogos' -Icone games -Construir { New-VistaDosJogos }
     Register-Tela -Id windows -Nome 'Windows' -Icone window -Construir { New-VistaDoWindows }
 }
 

@@ -13,10 +13,13 @@ function New-TelaJogos([hashtable]$Dados) {
     New-Cabecalho 'Jogos' @($otimizar)
 
     New-Lista @(foreach ($e in $Dados.Equipamento) {
-        $b = New-Botao $e.Botao
-        Set-Nome $b "$($e.Botao): $($e.Texto)"
-        $b.Tag = @{ Item = $e; Dados = $Dados }
-        $b.add_Click({ Invoke-Acao $this.Tag.Dados 'Equipamento' $this.Tag.Item })
+        $b = $null
+        if ($e.Botao) {
+            $b = New-Botao $e.Botao
+            Set-Nome $b "$($e.Botao): $($e.Texto)"
+            $b.Tag = @{ Item = $e; Dados = $Dados }
+            $b.add_Click({ Invoke-Acao $this.Tag.Dados 'Equipamento' $this.Tag.Item })
+        }
         New-Linha -Icone $e.Icone -Texto $e.Texto -Direita $b
     })
     New-Secao 'Ajustes'
