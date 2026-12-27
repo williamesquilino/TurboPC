@@ -294,3 +294,17 @@ Teste 'controles com nome para leitor de tela' {
         }
     }
 }
+
+# lista grande (programas instalados) não pode parar a janela enquanto é montada
+Teste 'lista grande entra aos poucos e acaba inteira, na ordem' {
+    $lista = New-ListaAosPoucos @(1..40) { param($n, $sufixo) New-Linha -Texto "$n$sufixo" } '!'
+    Igual 14 $lista.Child.Children.Count
+    Igual '0' $lista.Child.Children[0].BorderThickness.Top
+    $fim = (Get-Date).AddSeconds(5)
+    while ($lista.Child.Children.Count -lt 40 -and (Get-Date) -lt $fim) {
+        $quadro = New-Object Windows.Threading.DispatcherFrame
+        Start-Depois 30 { param($q) $q.Continue = $false } $quadro
+        [Windows.Threading.Dispatcher]::PushFrame($quadro)
+    }
+    Igual ((1..40 | ForEach-Object { "$_!" }) -join ',') (@($lista.Child.Children | ForEach-Object { $_.Child.Children[0].Text }) -join ',')
+}

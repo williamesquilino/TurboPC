@@ -139,7 +139,12 @@ function Set-ForaDaTela($Janela) {
     $Janela.ShowActivated = $false; $Janela.ShowInTaskbar = $false
 }
 
-# Fotos de Início e Reparar com o que este PC responde. Só leitura.
+# Nada lendo: a tela já mostra o que o PC respondeu
+function Wait-TelaLida([int]$Segundos = 600) {
+    Wait-Janela { -not $Ligacao.Lendo.Count -and -not (Test-Ocupado) } $Segundos
+}
+
+# Fotos de todas as telas com o que este PC responde. Só leitura.
 function Save-FotosReais([string]$Pasta) {
     $null = New-Janela -SemMovimento
     $fotografar = {
@@ -148,7 +153,8 @@ function Save-FotosReais([string]$Pasta) {
             Set-Tema $tema
             Save-Foto (Join-Path $Pasta "$nome-$tema.png")
             $sobra = [math]::Ceiling($UI.Conteudo.ExtentHeight - $UI.Conteudo.ViewportHeight)
-            if ($sobra -gt 0) { Save-Foto (Join-Path $Pasta "$nome-$tema-inteira.png") -Altura (640 + $sobra) }
+            # listas longas (programas instalados) saem até um limite
+            if ($sobra -gt 0) { Save-Foto (Join-Path $Pasta "$nome-$tema-inteira.png") -Altura (640 + [math]::Min($sobra, 2400)) }
         }
     }
     & $fotografar 'inicio-ao-abrir'
@@ -157,6 +163,18 @@ function Save-FotosReais([string]$Pasta) {
     Wait-Janela { $Ligacao.Inicializacao -and $null -ne $Ligacao.Medidas.Memoria.Valor } 60
     Show-Tela 'inicio'
     & $fotografar 'inicio-lido'
+
+    foreach ($tela in 'limpar', 'desempenho', 'jogos', 'windows', 'programas', 'historico', 'config') {
+        Show-Tela $tela
+        Wait-TelaLida
+        & $fotografar $tela
+    }
+    Show-Tela 'programas'
+    foreach ($aba in @(@(1, 'instalar'), @(2, 'ao-iniciar'), @(3, 'em-uso'))) {
+        $Ligacao.Aba = $aba[0]; Show-Tela 'programas'
+        & $fotografar "programas-$($aba[1])"
+    }
+    $Ligacao.Aba = 0
 
     Start-VerificacaoReal
     Wait-Janela { $Ligacao.Trabalho.Feitos.Count -ge 2 -or -not (Test-Ocupado) } 90
@@ -174,7 +192,7 @@ function Save-FotosReais([string]$Pasta) {
 }
 
 # Maior intervalo em que a janela ficou sem atender: um relógio na prioridade da entrada do usuário
-# marca o tempo entre uma batida e outra durante a verificação completa e a medição de lentidão
+# marca o tempo entre uma batida e outra enquanto cada tela lê o PC e se desenha
 function Measure-Resposta {
     $m = @{ Maior = 0.0; Relogio = [Diagnostics.Stopwatch]::StartNew(); Batidas = 0 }
     $t = New-Object Windows.Threading.DispatcherTimer ([Windows.Threading.DispatcherPriority]::Input)
@@ -185,17 +203,23 @@ function Measure-Resposta {
         $m.Maior = [math]::Max($m.Maior, $m.Relogio.Elapsed.TotalMilliseconds)
         $m.Relogio.Restart(); $m.Batidas++
     })
-    Wait-Janela { -not $Ligacao.Soltos.Count -or $null -ne $Ligacao.Inicializacao } 60
-    foreach ($passo in @(
-        @{ Nome = 'verificação completa'; Ids = $null },
-        @{ Nome = 'PC lento (mede por 1 minuto)'; Ids = (Get-Sintomas | Where-Object { $_.Id -eq 'lento' }).Verificacoes })) {
+    Wait-Janela { -not $Ligacao.Lendo.Count -and $null -ne $Ligacao.Inicializacao } 60
+    $passos = @(
+        foreach ($id in 'inicio', 'limpar', 'desempenho', 'jogos', 'windows', 'programas', 'historico', 'config') {
+            @{ Nome = $id; Fazer = { param($p) Show-Tela $p.Nome } }
+        }
+        @{ Nome = 'reparar (verificação completa)'; Fazer = { Start-VerificacaoReal } }
+        @{ Nome = 'reparar (PC lento, mede por 1 minuto)'; Fazer = { Start-VerificacaoReal -Ids (Get-Sintomas | Where-Object { $_.Id -eq 'lento' }).Verificacoes -Sintoma } })
+    foreach ($passo in $passos) {
         $m.Maior = 0.0; $m.Batidas = 0; $m.Relogio.Restart(); $t.Start()
         $total = [Diagnostics.Stopwatch]::StartNew()
-        if ($passo.Ids) { Start-VerificacaoReal -Ids $passo.Ids -Sintoma } else { Start-VerificacaoReal }
-        Wait-Janela { -not (Test-Ocupado) } 240
+        & $passo.Fazer $passo
+        Wait-TelaLida
+        # o redesenho com os dados entra na conta
+        $alvoDoRedesenho = $total.Elapsed.TotalMilliseconds + 500
+        Wait-Janela { $total.Elapsed.TotalMilliseconds -ge $alvoDoRedesenho } 5
         $t.Stop()
-        $porEstado = @($Ligacao.Motores.Values | Group-Object Estado | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
-        Write-Host ('{0}: {1:n1} s, maior intervalo sem resposta {2:n0} ms em {3} batidas ({4})' -f $passo.Nome, $total.Elapsed.TotalSeconds, $m.Maior, $m.Batidas, $porEstado)
+        Write-Host ('{0}: {1:n1} s, maior intervalo sem resposta {2:n0} ms em {3} batidas' -f $passo.Nome, $total.Elapsed.TotalSeconds, $m.Maior, $m.Batidas)
     }
 }
 

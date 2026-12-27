@@ -134,7 +134,9 @@
             Name='Desativar hibernação'
             Desc='Apaga o hiberfil.sys e libera alguns GB no C: (o tamanho depende da RAM).'
             Action={
-                if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue).HibernateEnabled -eq 1) { Add-UndoItem ([ordered]@{ T = 'hib' }) 'hib' }
+                # sem HibernateEnabled vale o padrão do Windows (HibernateEnabledDefault)
+                $hib = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue
+                if ($hib.HibernateEnabled -eq 1 -or ($null -eq $hib.HibernateEnabled -and $hib.HibernateEnabledDefault -eq 1)) { Add-UndoItem ([ordered]@{ T = 'hib' }) 'hib' }
                 powercfg /hibernate off | Out-Null
                 Write-TLog '  hibernação desativada' 'OK'
             } }

@@ -791,7 +791,10 @@ Teste 'programa so do usuario nunca roda elevado: abre a tela do Windows' {
 }
 Teste 'instalar e atualizar confirmam e usam o trabalhador injetado' {
     New-JanelaDeProgramas
-    $caixa = Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.CheckBox] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq 'VLC' }
+    $achar = { Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.CheckBox] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq 'VLC' } }
+    # o catálogo é comprido e entra aos poucos
+    Wait-Ate { & $achar } 10
+    $caixa = & $achar
     $caixa.IsChecked = $true; Push-Botao $caixa
     Push-Botao (Get-PorNome 'Instalar (1)'); Igual 0 @(Get-Feito).Count
     Push-Botao (Get-PorNome 'Instalar' $UI.Camada); Wait-Trabalho

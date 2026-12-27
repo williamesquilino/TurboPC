@@ -125,6 +125,8 @@ Teste 'mudanca: so sem causa provavel, so ate 3 dias, e no maximo possivel' {
     $c = Causas @{ 'Cpu.Media' = 45; Mudancas = @(@{ Data = (Ontem); Tipo = 'programa'; Nome = 'Editor' }) }
     Igual 'mudanca:possivel' (Resumir $c)
     Verdade ($c[0].Texto -match '^Começou perto de' -and $c[0].Texto -match 'Editor')
+    # memória cheia tem causa própria: sozinha não culpa o programa recente
+    Igual '' (Resumir (Causas @{ 'Memoria.LivreMB' = 1000; 'Memoria.Comprometido' = 70; Mudancas = @(@{ Data = (Ontem); Tipo = 'programa'; Nome = 'Editor' }) }))
     Igual '' (Resumir (Causas @{ 'Cpu.Media' = 45; Mudancas = @(@{ Data = (Get-Date).AddDays(-4); Tipo = 'programa'; Nome = 'Editor' }) }))
     Igual 'disco:provavel' (Resumir (Causas @{ 'Disco.SustentadoMs' = 70; Mudancas = (Atualizacao) }))
 }

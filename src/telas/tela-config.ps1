@@ -34,7 +34,7 @@ function New-TelaConfig([hashtable]$Dados) {
         (New-LinhaBotao 'arrow_sync_20_regular' "Versão $($Dados.Versao)" 'Procurar atualização' 'ProcurarAtualizacao' $Dados)
         (New-LinhaBotao 'folder_20_regular' 'Registros' 'Abrir' 'AbrirRegistros' $Dados)
         if ($Dados.Leitor) { New-LinhaBotao 'temperature_20_regular' 'Leitor de temperatura' 'Remover leitor' 'RemoverLeitor' $Dados }
-        (New-Linha -Icone 'info_20_regular' -Texto 'Sobre' -Direita (New-Texto 'Gratuito e de código aberto' -Tamanho 12 -Cor 'Texto2')))
+        (New-Linha -Icone 'info_20_regular' -Texto 'Sobre' -Direita (New-Texto 'Gratuito, com o código no GitHub' -Tamanho 12 -Cor 'Texto2')))
     $mais.Margin = '0,10,0,0'
     $mais
 }

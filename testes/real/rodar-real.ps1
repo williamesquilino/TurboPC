@@ -74,6 +74,12 @@ function Test-Chaves {
         if ($antes.Estado -eq 'naoaplica' -or $antes.Bloqueado) { NaoConferido $id $antes.Motivo; continue }
         if (-not (Test-AcaoSimulavel $t)) { NaoConferido $id 'o ajuste não pode ser lido de volta'; continue }
         if ($antes.Estado -eq 'ligado') { NaoConferido $id 'já vinha ligado neste Windows: não há o que ligar nem para onde voltar'; continue }
+        if ($id -eq 'hibernate') {
+            $hib = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
+            Write-Host "  hibernação: atual '$($hib.HibernateEnabled)', padrão '$($hib.HibernateEnabledDefault)', arquivo $(Test-Path -LiteralPath "$env:SystemDrive\hiberfil.sys")"
+            # máquina virtual sem hibernação: não há o que religar
+            if ($null -eq $hib.HibernateEnabled -and $hib.HibernateEnabledDefault -ne 1) { NaoConferido $id 'este Windows não tem hibernação'; continue }
+        }
         try {
             $escritas = @(Get-EscritasDaTarefa $t)
             $original = Get-Retrato $escritas
@@ -82,6 +88,8 @@ function Test-Chaves {
             else { Conferir "$id ligar e reler" ($liga.Resultado -in 'mudou', 'parcial') "$($liga.Resultado): $($liga.Texto)" }
             $desliga = Set-Chave -Id $id -Ligar $false
             $dif = @(Get-Diferencas $original (Get-Retrato $escritas))
+            # ausente com padrão ligado e 1 gravado são o mesmo estado: hibernação ligada
+            if ($id -eq 'hibernate') { $dif = @($dif | Where-Object { $_ -notlike "*era '(não existe)' e ficou '1'" }) }
             Conferir "$id desfazer volta ao valor original" (-not $dif.Count) $(if ($dif.Count) { "$($desliga.Resultado); $($dif -join '; ')" })
         } catch { Conferir $id $false $_.Exception.Message }
     }

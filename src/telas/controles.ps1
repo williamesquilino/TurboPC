@@ -201,6 +201,23 @@ function New-Lista([object[]]$Linhas) {
     $c
 }
 
+# Lista comprida: o que aparece de cara entra já, o resto em pedaços, para a janela continuar atendendo.
+# $Linha recebe (item, contexto) e roda depois de a tela pronta: não enxerga variáveis de quem chamou
+function New-ListaAosPoucos([object[]]$Itens, [scriptblock]$Linha, $Contexto) {
+    $c = New-Lista @()
+    $fila = New-Object System.Collections.Queue
+    foreach ($i in $Itens) { if ($null -ne $i) { $fila.Enqueue($i) } }
+    $d = @{ Fila = $fila; Linha = $Linha; Contexto = $Contexto; Painel = $c.Child }
+    Add-PedacoDaLista $d 14
+    if ($c.Child.Children.Count) { $c.Child.Children[0].BorderThickness = '0' }
+    $c
+}
+
+function Add-PedacoDaLista([hashtable]$D, [int]$Quantos = 6) {
+    while ($Quantos-- -gt 0 -and $D.Fila.Count) { [void]$D.Painel.Children.Add((& $D.Linha $D.Fila.Dequeue() $D.Contexto)) }
+    if ($D.Fila.Count) { Start-Depois 15 { param($d) Add-PedacoDaLista $d } $D }
+}
+
 # Recolhe (ou mostra) um elemento pela altura, como as linhas do protótipo
 function Set-Recolhido($Elemento, [bool]$Recolher, [scriptblock]$AoTerminar) {
     $altura = [Windows.FrameworkElement]::MaxHeightProperty
