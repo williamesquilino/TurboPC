@@ -25,6 +25,75 @@
         '0x154' = 'o Windows não conseguiu manter dados na memória ou no disco'
     }
 
+    # ---------------- BitLocker
+    # Só o andamento (GetConversionStatus) e o ligado/desligado do Explorador: nada aqui pede ou lê a chave
+    $Global:AvisoBitLocker = 'O BitLocker está ligado: guarde a chave de recuperação antes de mexer na BIOS, no Modo de Segurança ou em reparo fora do Windows.'
+
+    # $Volumes: @(@{Letra;Conversao;Porcentagem}) lidos com admin, ou $null. $Protecao: o valor do Explorador, que não pede admin
+    function ConvertTo-EstadoBitLocker([object[]]$Volumes, $Protecao, [string]$Unidade, [string]$Motivo) {
+        $e = @{ Estado = $null; Conversao = $null; Porcentagem = $null; Medido = $false; Motivo = $null }
+        if ($null -ne $Volumes) {
+            $e.Medido = $true
+            $sistema = $Volumes | Where-Object { $_.Letra -eq $Unidade } | Select-Object -First 1
+            if ($sistema) { $e.Estado = if ($sistema.Conversao -eq 0) { 'desligado' } else { 'ligado' } }
+            # pausado (4 e 5) não é "agora"
+            $agora = $Volumes | Where-Object { $_.Conversao -in 2, 3 } | Select-Object -First 1
+            if ($agora) {
+                $e.Conversao = if ($agora.Conversao -eq 2) { 'criptografando' } else { 'descriptografando' }
+                $e.Porcentagem = [int]$agora.Porcentagem
+            }
+        }
+        if (-not $e.Estado) {
+            if ($Protecao -in 1, 3, 4, 5, 6) { $e.Estado = 'ligado' }
+            elseif ($Protecao -eq 2) { $e.Estado = 'desligado'; $e.Medido = $true }
+        }
+        if (-not $e.Estado -or -not $e.Medido) { $e.Motivo = if ($Motivo) { $Motivo } else { 'erro' } }
+        $e
+    }
+
+    function Get-EstadoBitLocker {
+        param(
+            [scriptblock]$LerVolumes = {
+                Invoke-ComLimite -Segundos $Global:LimiteWmi -Bloco {
+                    try {
+                        @{ Volumes = @(Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction Stop | ForEach-Object {
+                            $s = Invoke-CimMethod -InputObject $_ -MethodName GetConversionStatus -ErrorAction Stop
+                            @{ Letra = $_.DriveLetter; Conversao = [int]$s.ConversionStatus; Porcentagem = [int]$s.EncryptionPercentage }
+                        }) }
+                    } catch { @{ Motivo = if ($_.CategoryInfo.Category -eq 'PermissionDenied') { 'permissao' } else { 'erro' } } }
+                }
+            },
+            [scriptblock]$LerProtecao = {
+                Invoke-ComLimite -Segundos $Global:LimiteWmi -Argumentos $env:SystemDrive -Bloco {
+                    param($u) (New-Object -ComObject Shell.Application).NameSpace("$u\").Self.ExtendedProperty('System.Volume.BitLockerProtection')
+                }
+            })
+        $volumes = $null; $protecao = $null; $motivo = $null
+        $r = & $LerVolumes
+        if (-not $r.Respondeu) { $motivo = 'tempo' }
+        else {
+            $d = @($r.Dados)[0]
+            if ($d -and $d.ContainsKey('Volumes')) { $volumes = @($d.Volumes) } else { $motivo = $d.Motivo }
+        }
+        $r = & $LerProtecao
+        if ($r.Respondeu) { $protecao = @($r.Dados)[0] }
+        ConvertTo-EstadoBitLocker -Volumes $volumes -Protecao $protecao -Unidade $env:SystemDrive -Motivo $motivo
+    }
+
+    Add-Verificacao -Id bitlocker -Nome 'BitLocker' -Icone shield_20_regular -Limite 20 -Coletar {
+        Get-EstadoBitLocker
+        Close-SessaoWmi
+    } -Avaliar {
+        param($d)
+        if ($d.Estado -eq 'ligado') {
+            $detalhe = @($Global:AvisoBitLocker, 'Confira onde a chave está guardada: conta Microsoft, papel impresso ou pendrive.')
+            if ($d.Conversao) { $detalhe += "O disco está $($d.Conversao) agora ($($d.Porcentagem)% criptografado)" }
+            return New-Resultado -Id bitlocker -Estado certo -Texto 'Ligado: guarde a chave de recuperação' -Detalhe ($detalhe -join "`n")
+        }
+        if ($d.Estado -eq 'desligado') { return New-Resultado -Id bitlocker -Estado certo -Texto 'BitLocker desligado no disco do Windows' }
+        New-Resultado -Id bitlocker -Estado naoverificado -Texto 'Não deu para ver o BitLocker' -Motivo $(if ($d.Motivo) { $d.Motivo } else { 'erro' })
+    }
+
     Add-Verificacao -Id espaco -Nome 'Espaço em disco' -Icone hard_drive_20_regular -Limite 10 -Coletar {
         $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'"
         @{ Livre = $d.FreeSpace; Total = $d.Size }

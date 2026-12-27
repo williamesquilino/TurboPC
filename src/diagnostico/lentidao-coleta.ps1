@@ -38,30 +38,80 @@
         }
     }
 
-    # Uso médio por programa entre a primeira e a última foto, somando por nome e grupo.
+    # Uso médio por programa entre a primeira e a última foto, somando por nome, grupo e serviços.
+    # Sustentado: o que o programa manteve em pelo menos dois terços dos intervalos ($null com menos de três).
     # Cada foto: @{Tempo (100 ns); Processos=@(@{Id;Nome;Cpu;MemoriaMB})}; $Servicos: PID -> nomes dos serviços
     function Get-ProcessosSomados([object[]]$Fotos, [int]$Processadores, [hashtable]$Servicos) {
         $total = [double]($Fotos[-1].Tempo - $Fotos[0].Tempo) * $Processadores
         if ($total -le 0) { return }
+        $intervalos = $Fotos.Count - 1
         $soma = @{}
         function Entrada($p) {
             $nome = $p.Nome -replace '#\d+$'
-            $grupo = Get-GrupoProcesso $nome $Servicos[[int]$p.Id]
-            if (-not $soma["$nome|$grupo"]) { $soma["$nome|$grupo"] = @{ Nome = $nome; Grupo = $grupo; Cpu = 0.0; MemoriaMB = 0 } }
-            $soma["$nome|$grupo"]
+            $seus = @($Servicos[[int]$p.Id] | Where-Object { $_ } | Sort-Object)
+            $grupo = Get-GrupoProcesso $nome $seus
+            $chave = "$nome|$grupo|$($seus -join ',')"
+            if (-not $soma[$chave]) { $soma[$chave] = @{ Nome = $nome; Grupo = $grupo; Servicos = $seus; Ids = @(); Cpu = 0.0; MemoriaMB = 0; Partes = (New-Object double[] $intervalos) } }
+            $soma[$chave]
         }
-        for ($i = 1; $i -lt $Fotos.Count; $i++) {
+        for ($i = 1; $i -le $intervalos; $i++) {
             $antes = @{}
             foreach ($p in $Fotos[$i - 1].Processos) { $antes[[int]$p.Id] = $p }
+            $passou = [double]($Fotos[$i].Tempo - $Fotos[$i - 1].Tempo) * $Processadores
             foreach ($p in $Fotos[$i].Processos) {
                 $a = $antes[[int]$p.Id]
                 # quem não estava na foto anterior nasceu no meio: todo o tempo dele é deste intervalo
                 $uso = if ($a -and ($a.Nome -replace '#\d+$') -eq ($p.Nome -replace '#\d+$')) { [double]$p.Cpu - [double]$a.Cpu } else { [double]$p.Cpu }
-                if ($uso -gt 0) { (Entrada $p).Cpu += $uso }
+                if ($uso -gt 0) {
+                    $e = Entrada $p
+                    $e.Cpu += $uso
+                    if ($passou -gt 0) { $e.Partes[$i - 1] += 100 * $uso / $passou }
+                }
             }
         }
-        foreach ($p in $Fotos[-1].Processos) { (Entrada $p).MemoriaMB += $p.MemoriaMB }
-        foreach ($e in $soma.Values) { $e.Cpu = [math]::Round(100 * $e.Cpu / $total, 1); $e }
+        foreach ($p in $Fotos[-1].Processos) { $e = Entrada $p; $e.MemoriaMB += $p.MemoriaMB; $e.Ids += [int]$p.Id }
+        foreach ($e in $soma.Values) {
+            $e.Cpu = [math]::Round(100 * $e.Cpu / $total, 1)
+            $e.Sustentado = if ($intervalos -ge 3) { [math]::Round(@($e.Partes | Sort-Object -Descending)[[math]::Ceiling(2 * $intervalos / 3) - 1], 1) } else { $null }
+            $e.Remove('Partes')
+            $e
+        }
+    }
+
+    # só a categoria: o caminho tem o nome da pessoa e não sai daqui
+    function Get-OrigemDoPrograma([string]$Caminho) {
+        if ($Caminho -match '\\Temp\\') { 'temporaria' } elseif ($Caminho -match '\\AppData\\') { 'appdata' }
+    }
+
+    function Read-Programa([int]$Id) {
+        $p = Get-Process -Id $Id -ErrorAction SilentlyContinue
+        if (-not $p) { return @{} }
+        # sem admin o caminho de processo de outra conta vem vazio: fica sem conferir
+        $caminho = $p.Path
+        $assinatura = $null
+        if (Get-OrigemDoPrograma $caminho) {
+            $r = Invoke-ComLimite -Segundos 10 -Argumentos $caminho -Bloco { param($c) "$((Get-AuthenticodeSignature -LiteralPath $c).Status)" }
+            if ($r.Respondeu) { $assinatura = @($r.Dados)[0] }
+        }
+        @{ Caminho = $caminho; Janela = $p.MainWindowHandle -ne [IntPtr]::Zero; Assinatura = $assinatura }
+    }
+
+    # janela, origem e assinatura, só de quem se manteve pesado
+    function Add-DadosDoPrograma([object[]]$Processos, [scriptblock]$Ler = { param($id) Read-Programa $id }) {
+        foreach ($e in $Processos) {
+            if ($e.Sustentado -ge 20) {
+                foreach ($id in $e.Ids) {
+                    $d = & $Ler $id
+                    if ($d.Janela) { $e.Janela = $true }
+                    $origem = Get-OrigemDoPrograma $d.Caminho
+                    # um sem assinatura basta: os outros do mesmo nome não o escondem
+                    if (-not $origem -or $e.Assinado -eq $false) { continue }
+                    $e.Origem = $origem
+                    $e.Assinado = if ($d.Assinatura -eq 'Valid') { $true } elseif ($d.Assinatura -and $d.Assinatura -ne 'UnknownError') { $false } else { $null }
+                }
+            }
+            $e
+        }
     }
 
     # ---------------- WMI que não responde
@@ -396,6 +446,7 @@
         # as duas listas de fotos não se misturam: nomes e relógios são diferentes
         $escolhidas = @(if ($fotos.Count -ge 2) { $fotos } else { $fotosSem })
         $processos = if ($escolhidas.Count -ge 2) { @(Get-ProcessosSomados -Fotos $escolhidas -Processadores ([Environment]::ProcessorCount) -Servicos (Get-ServicosPorPid) | Sort-Object { $_.Cpu } -Descending) } else { $null }
+        if ($processos) { $processos = @(Add-DadosDoPrograma $processos) }
 
         $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
         $tpm = $null; $kb = $null
@@ -412,6 +463,7 @@
         } else { $null }
         $chave = Get-Wmi -Consulta ${function:Get-ChaveUsuario}
         if (-not $chave) { $chave = 'HKCU:' }
+        $bitlocker = Get-EstadoBitLocker
         Close-SessaoWmi
 
         @{
@@ -437,6 +489,7 @@
             WmiMudo    = [bool]$Global:WmiMudo
             ClientesWmi = @(if ($Global:WmiMudo) { Get-ClientesWmi })
             Antivirus  = $antivirus
+            Bitlocker  = $bitlocker
             EmJogo     = Test-JogoAberto $processos
             Build      = $build
             TemTpm     = $tpm
@@ -455,12 +508,17 @@
             if ($null -eq $d.Disco -or $null -eq $d.Disco.SustentadoMs) { 'disco' }
             if ($null -eq $d.Memoria) { 'memória' }
             if ($null -eq $d.Processos) { 'programas' }
+            if ($d.Bitlocker -and -not $d.Bitlocker.Medido) { 'criptografia do disco' }
             if ($null -eq $d.Eventos -or $null -eq $d.Eventos.Disco) { 'registro do Windows' }
         )
         $detalhe = @($causas | ForEach-Object { "$($_.Texto) ($(if ($_.Confianca -eq 'provavel') { 'provável' } else { 'possível' })): $($_.Provas -join '; ')" })
         if ($faltou.Count) { $detalhe += "Não medido: $($faltou -join ', ')" }
-        $dados = @{ Causas = $causas; Medicao = $d; SemCausa = -not $causas.Count }
-        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Detalhe ((@('Se ele não estava lento agora, meça de novo na hora em que estiver') + $detalhe) -join "`n") -Dados $dados }
+        # programa em uso de propósito não é defeito: só se diz quem pesa
+        $pesa = @(Get-Pesados $d.Processos | Where-Object { (Test-UsoDeProposito $_) -and -not (Test-Indesejado $_ $d.EmJogo) } | Select-Object -First 3)
+        $quem = if ($pesa.Count) { "Quem mais pesa no processador: $(($pesa | ForEach-Object { "$($_.Nome) ($([math]::Round($_.Sustentado))%)" }) -join ', ')" }
+        if ($quem) { $detalhe += $quem }
+        $dados = @{ Causas = $causas; Medicao = $d; SemCausa = -not $causas.Count; QuemPesa = $pesa }
+        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto $(if ($quem) { $quem } else { 'Não achamos a causa' }) -Detalhe ((@('Se ele não estava lento agora, meça de novo na hora em que estiver') + $detalhe) -join "`n") -Dados $dados }
         $primeira = $causas[0]
         $estado = if ($primeira.Id -eq 'disco' -and $primeira.Confianca -eq 'provavel') { 'urgente' } else { 'atencao' }
         $texto = if ($primeira.Confianca -eq 'provavel') { $primeira.Texto } else { "Pode ser: $($primeira.Texto)" }
