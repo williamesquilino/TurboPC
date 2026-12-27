@@ -70,34 +70,37 @@ function Test-VersaoNova($Info, [string]$Atual) {
     try { [version]$Info.Version -gt [version]$Atual } catch { $false }
 }
 
-# Baixa os .exe novos (conferindo o SHA-256 publicado pelo GitHub) e troca os que estão na pasta.
-# O Windows deixa renomear um .exe em uso: o atual vira .old e é apagado na próxima abertura.
-function Install-Atualizacao {
-    param([Parameter(Mandatory)]$Info, [Parameter(Mandatory)][string]$Pasta,
+# Os .exe desta pasta que a release também publica
+function Get-AlvosDaAtualizacao($Info, [string]$Pasta) {
+    @(Get-ChildItem -LiteralPath $Pasta -Filter 'TurboPC*.exe' -ErrorAction SilentlyContinue | Where-Object { @($Info.Assets.Name) -contains $_.Name })
+}
+
+# Baixa, confere o SHA-256 e troca os arquivos, sem tocar em tela nenhuma. Falhou: os atuais continuam.
+function Update-Executaveis {
+    param($Info, [object[]]$Alvos,
           [scriptblock]$Baixar = { param($url, $destino) Invoke-WebRequest -Uri $url -OutFile $destino -UseBasicParsing -TimeoutSec 120 -Headers @{ 'User-Agent' = 'TurboPC' } })
-    $alvos = @(Get-ChildItem -LiteralPath $Pasta -Filter 'TurboPC*.exe' -ErrorAction SilentlyContinue | Where-Object { @($Info.Assets.Name) -contains $_.Name })
-    if (-not $alvos) { return @{ Trocados = @(); Erro = 'nenhum .exe do TurboPC desta versão está na pasta' } }
+    $done = @()
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        foreach ($t in $alvos) {
+        foreach ($t in $Alvos) {
             $a = $Info.Assets | Where-Object Name -eq $t.Name | Select-Object -First 1
-            $novo = "$($t.FullName).new"
-            & $Baixar $a.Url $novo
-            if ($a.Digest -match '^sha256:([0-9a-fA-F]{64})$' -and (Get-FileHash -LiteralPath $novo -Algorithm SHA256).Hash -ne $Matches[1].ToUpper()) {
+            $new = "$($t.FullName).new"
+            $null = & $Baixar $a.Url $new
+            if ($a.Digest -match '^sha256:([0-9a-fA-F]{64})$' -and (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $Matches[1].ToUpper()) {
                 throw "o arquivo $($t.Name) chegou diferente do publicado (SHA-256 não confere)"
             }
+            $done += $t
         }
-        # só troca depois de todos terem chegado
-        foreach ($t in $alvos) {
+        foreach ($t in $done) {
             Remove-Item -LiteralPath "$($t.FullName).old" -Force -ErrorAction SilentlyContinue
             Rename-Item -LiteralPath $t.FullName -NewName "$($t.Name).old" -ErrorAction Stop
             Rename-Item -LiteralPath "$($t.FullName).new" -NewName $t.Name -ErrorAction Stop
         }
+        @{ Ok = $true; Trocados = $done.Count }
     } catch {
-        foreach ($t in $alvos) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
-        return @{ Trocados = @(); Erro = $_.Exception.Message }
+        foreach ($t in $Alvos) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
+        @{ Ok = $false; Texto = $_.Exception.Message }
     }
-    @{ Trocados = @($alvos | ForEach-Object Name); Erro = $null }
 }
 
 function Remove-SobraDeAtualizacao([string]$Pasta) {
@@ -117,10 +120,12 @@ function Invoke-ModoAtualizar {
     if (-not $info) { Write-Host 'Não deu para procurar atualização. Confira a internet.'; return 1 }
     if (-not (Test-VersaoNova $info $Atual)) { Write-Host "Você já está na versão mais nova ($Atual)."; return 0 }
     if (-not $Compilado) { Write-Host "Tem a versão $($info.Version): baixe em $($info.Url)"; return 0 }
-    $p = @{ Info = $info; Pasta = $Pasta }
-    if ($Baixar) { $p.Baixar = $Baixar }
-    $r = Install-Atualizacao @p
-    if ($r.Erro) { Write-Host "A atualização não foi feita: $($r.Erro)"; return 1 }
+    $alvos = @(Get-AlvosDaAtualizacao $info $Pasta)
+    if (-not $alvos) { Write-Host 'Nenhum .exe do TurboPC desta versão está na pasta.'; return 1 }
+    $mais = @{}
+    if ($Baixar) { $mais.Baixar = $Baixar }
+    $r = Update-Executaveis $info $alvos @mais
+    if (-not $r.Ok) { Write-Host "A atualização não foi feita: $($r.Texto)"; return 1 }
     Write-Host "Atualizado para a versão $($info.Version)."
     0
 }

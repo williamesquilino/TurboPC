@@ -50,10 +50,13 @@ Teste 'atualizacao: versao maior troca so os .exe do TurboPC que estao na pasta'
     $d = PastaDeExe
     try {
         $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes('novo'))) -replace '-'
-        $r = Install-Atualizacao -Info (Versao '2.1.0' "sha256:$sha") -Pasta $d -Baixar $baixarNovo
-        Igual '' $r.Erro
-        Igual 'TurboPC.exe,TurboPC-Auto-Jogos.exe' (($r.Trocados | Sort-Object) -join ',')
-        foreach ($n in $r.Trocados) { Igual 'novo' ([IO.File]::ReadAllText((Join-Path $d $n))); Igual 'velho' ([IO.File]::ReadAllText((Join-Path $d "$n.old"))) }
+        $info = Versao '2.1.0' "sha256:$sha"
+        $alvos = @(Get-AlvosDaAtualizacao $info $d)
+        Igual 'TurboPC.exe,TurboPC-Auto-Jogos.exe' (($alvos.Name | Sort-Object) -join ',')
+        $r = Update-Executaveis $info $alvos -Baixar $baixarNovo
+        Verdade $r.Ok
+        Igual 2 $r.Trocados
+        foreach ($n in $alvos.Name) { Igual 'novo' ([IO.File]::ReadAllText((Join-Path $d $n))); Igual 'velho' ([IO.File]::ReadAllText((Join-Path $d "$n.old"))) }
         Igual 'velho' ([IO.File]::ReadAllText((Join-Path $d 'outro.exe')))
         Verdade (-not (Test-Path (Join-Path $d 'TurboPC-Auto-Escritorio.exe')))
         Remove-SobraDeAtualizacao $d
@@ -65,9 +68,10 @@ Teste 'atualizacao: arquivo diferente do publicado ou download que falha nao tro
     foreach ($caso in @{ Digest = "sha256:$('0' * 64)"; Baixar = $baixarNovo }, @{ Digest = ''; Baixar = { param($url, $destino) if ($url -match 'Jogos') { throw 'caiu a rede' } [IO.File]::WriteAllText($destino, 'novo') } }) {
         $d = PastaDeExe
         try {
-            $r = Install-Atualizacao -Info (Versao '2.1.0' $caso.Digest) -Pasta $d -Baixar $caso.Baixar
-            Verdade $r.Erro
-            Igual 0 @($r.Trocados).Count
+            $info = Versao '2.1.0' $caso.Digest
+            $r = Update-Executaveis $info @(Get-AlvosDaAtualizacao $info $d) -Baixar $caso.Baixar
+            Verdade (-not $r.Ok)
+            Verdade $r.Texto
             Igual 'velho,velho' ((@('TurboPC.exe', 'TurboPC-Auto-Jogos.exe') | ForEach-Object { [IO.File]::ReadAllText((Join-Path $d $_)) }) -join ',')
             Igual 0 @(Get-ChildItem $d -Filter *.new).Count
         } finally { Remove-Item $d -Recurse -Force }
