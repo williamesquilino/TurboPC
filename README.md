@@ -154,6 +154,7 @@ powershell -ExecutionPolicy Bypass -File TurboPC.ps1 -Auto
 powershell -ExecutionPolicy Bypass -File TurboPC.ps1 -Auto -Perfil Jogos
 powershell -ExecutionPolicy Bypass -File TurboPC.ps1 -Auto -Tasks temp,wucache,dns,visualfx
 powershell -ExecutionPolicy Bypass -File TurboPC.ps1 -List
+powershell -ExecutionPolicy Bypass -File TurboPC.ps1 -Verificar -Saida relatorio.html   # só verifica; sai com 0 (certo), 1 (problema) ou 2 (não verificado)
 ```
 
 `-Perfil` aceita `Recomendado` (padrão), `Escritorio`, `Jogos`, `Maximo` e `Gpu`. `-NoRestorePoint` pula o ponto de restauração. As execuções sem janela também ficam no Histórico e podem ser desfeitas pela interface.
