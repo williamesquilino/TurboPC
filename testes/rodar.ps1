@@ -48,6 +48,17 @@ try {
     }
 } catch { Fechar 'o motor (src\diagnostico)' $_ }
 
+# os dados das telas, também um scriptblock só dividido em partes
+try {
+    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC.main.ps1') -Encoding UTF8 |
+        Where-Object { $_ -match '^\s*#include\s+(dados/\S+)\s*$' } |
+        ForEach-Object { Join-Path $raiz "src\$($Matches[1])" })
+    if ($partes.Count) {
+        $dados = ($partes | ForEach-Object { [IO.File]::ReadAllText($_, [Text.Encoding]::UTF8) }) -join "`r`n"
+        . ([scriptblock]::Create($dados))
+    }
+} catch { Fechar 'os dados das telas (src\dados)' $_ }
+
 foreach ($arquivo in Get-ChildItem $PSScriptRoot -Filter *.teste.ps1 | Sort-Object Name) {
     try { & { . $arquivo.FullName } } catch { Fechar $arquivo.Name $_ }
 }

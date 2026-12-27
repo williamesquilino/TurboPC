@@ -22,6 +22,13 @@
 #include diagnostico/reparo-completo.ps1
 #include diagnostico/relatorio.ps1
 #include core/linha-de-comando.ps1
+#include dados/base.ps1
+#include dados/limpeza.ps1
+#include dados/jogos.ps1
+#include dados/programas.ps1
+#include dados/historico.ps1
+#include dados/config.ps1
+#include dados/fim.ps1
 #include interface/xaml/janela-e-estilos.xaml
 #include interface/xaml/painel.xaml
 #include interface/xaml/espaco.xaml

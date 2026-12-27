@@ -103,10 +103,6 @@ $script:Hist = @{}
 foreach ($k in 'Cpu','Ram','Gpu','Disk','Down','Up') { $script:Hist[$k] = New-Object 'System.Collections.Generic.List[double]' }
 $script:MonSeq = -1
 $script:LastProcs = $null
-$ProtectedProcs = 'system','idle','registry','smss','csrss','wininit','winlogon','services','lsass','lsaiso','svchost','dwm',
-                  'fontdrvhost','memory compression','msmpeng','nissrv','securityhealthservice','sihost','ctfmon','explorer','audiodg',
-                  [Diagnostics.Process]::GetCurrentProcess().ProcessName.ToLower()
-
 function Format-Rate([double]$b) {
     if ($b -ge 1MB) { '{0:N1} MB/s' -f ($b / 1MB) } elseif ($b -ge 1KB) { '{0:N0} KB/s' -f ($b / 1KB) } else { '{0:N0} B/s' -f $b }
 }
