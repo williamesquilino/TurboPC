@@ -140,11 +140,14 @@ function Update-Tela {
 # ------------------------------------------------------------ verificar
 
 function ConvertTo-ResultadoDaTela($R, [string]$Nome) {
+    if ($R.Id -eq 'wmi') { $Nome = 'Windows (WMI)' }
     if (-not $Nome) { $Nome = $R.Id }
     $c = $Global:Correcoes | Where-Object { $_.Id -eq $R.Correcao } | Select-Object -First 1
     $aviso = if ($c -and $c.Confirmar) { if ($c.Aviso) { $c.Aviso } else { "$($c.Nome)?" } }
     @{ Id = $R.Id; Nome = $Nome; Icone = $R.Id; Estado = $R.Estado; Texto = $R.Texto; Detalhe = $R.Detalhe
-       Correcao = $R.Correcao; Motivo = $R.Motivo; Dados = $R.Dados; Confirmar = $aviso }
+       Correcao = $R.Correcao; Motivo = $R.Motivo; Dados = $R.Dados; Confirmar = $aviso
+       # este não se entende pelo título: a explicação aparece na própria linha
+       Explicacao = $(if ($R.Id -eq 'wmi') { $R.Detalhe }) }
 }
 
 # Sem -Ids é a verificação completa. -Sintoma: se nada aparecer, diz que não achou a causa.
@@ -165,11 +168,14 @@ function Start-VerificacaoReal {
             $ids = @($ids | Where-Object { $_ -ne 'lentidao' })
         }
         if ($ids) { $todos += @(Invoke-Verificacoes -Ids $ids -Controle $Controle -AoMudar $avisar) }
-        @{ Resultados = $todos; Nomes = $nomes }
+        # várias consultas sem resposta são um achado; vale o conjunto todo que a tela vai mostrar
+        @{ Resultados = @(Add-AchadoWmi -Resultados (@($P.Anteriores | Where-Object { $_ }) + $todos)); Rodados = @($todos | ForEach-Object Id); Nomes = $nomes }
     }
     if (-not (Test-VezDe verificar)) { return }
     $Ligacao.Erro = $null
-    $null = Start-Trabalho -Tipo verificar -Corpo $corpo -P @{ Ids = $Ids } -Contexto @{ Completa = -not $Ids; Sintoma = [bool]$Sintoma } -AoRecado {
+    # o que não vai ser conferido de novo continua valendo; o achado do WMI é refeito a cada vez
+    $anteriores = @(if ($Ids) { $Ligacao.Motores.Values | Where-Object { $_.Id -ne 'wmi' -and $Ids -notcontains $_.Id } })
+    $null = Start-Trabalho -Tipo verificar -Corpo $corpo -P @{ Ids = $Ids; Anteriores = $anteriores } -Contexto @{ Completa = -not $Ids; Sintoma = [bool]$Sintoma } -AoRecado {
         param($t, $m)
         if ($m.Lista) { $t.Lista = $m.Lista; return }
         if ($m.Fase -eq 'fim') { $t.Feitos[$m.Id] = $true; $t.Rodando.Remove($m.Id) } else { $t.Rodando[$m.Id] = $true }
@@ -177,15 +183,20 @@ function Start-VerificacaoReal {
         param($t, $fim, $erro)
         if ($erro) { $Ligacao.Erro = $erro }
         else {
-            if ($t.Contexto.Completa) { $Ligacao.Resultados.Clear(); $Ligacao.Motores.Clear() }
+            # o que não foi conferido agora mantém o que a tela já sabia (o que foi corrigido, por exemplo)
+            $antes = @{}
+            foreach ($k in $Ligacao.Resultados.Keys) { if ($fim.Rodados -notcontains $k) { $antes[$k] = $Ligacao.Resultados[$k] } }
+            $Ligacao.Resultados.Clear(); $Ligacao.Motores.Clear()
             foreach ($r in $fim.Resultados) {
                 $Ligacao.Motores[$r.Id] = $r
-                $Ligacao.Resultados[$r.Id] = ConvertTo-ResultadoDaTela $r $fim.Nomes[$r.Id]
+                $tela = ConvertTo-ResultadoDaTela $r $fim.Nomes[$r.Id]
+                foreach ($c in 'Feito', 'Recolhido') { if ($antes[$r.Id].$c) { $tela[$c] = $antes[$r.Id].$c } }
+                $Ligacao.Resultados[$r.Id] = $tela
             }
-            $achou = @($fim.Resultados | Where-Object { $_.Estado -in 'atencao', 'urgente' })
+            $achou = @($fim.Resultados | Where-Object { $_.Estado -in 'atencao', 'urgente' -and ($fim.Rodados -contains $_.Id -or $_.Id -eq 'wmi') })
             $Ligacao.SemCausa = $t.Contexto.Sintoma -and -not $achou
             # sintoma sem problema: mostra o que ele conferiu, sem os achados antigos confundindo
-            $Ligacao.Foco = if ($Ligacao.SemCausa) { @($fim.Resultados | ForEach-Object Id) }
+            $Ligacao.Foco = if ($Ligacao.SemCausa) { @($fim.Rodados) }
         }
         Update-Tela
     }

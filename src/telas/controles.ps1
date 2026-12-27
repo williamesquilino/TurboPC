@@ -616,7 +616,7 @@ function Get-IconeDaVerificacao([string]$Nome) {
         telaazul = 'desktop'; telasazuis = 'desktop'
         internet = 'globe'; som = 'speaker_2'; impressora = 'print'
         atualizacoes = 'arrow_sync'; aparelhos = 'plug_connected'; protecao = 'shield'
-        relogio = 'clock'; travando = 'dismiss_circle'; equipamento = 'developer_board'
+        wmi = 'developer_board'; relogio = 'clock'; travando = 'dismiss_circle'; equipamento = 'developer_board'
         lentidao = 'top_speed'; temperatura = 'temperature'
     }
     if ($Nome -and $mapa.ContainsKey($Nome)) { "$($mapa[$Nome])_20_regular" } else { 'info_20_regular' }
@@ -633,7 +633,10 @@ function Get-TextoDoMotivo([string]$Motivo) {
 
 # Problemas abertos: urgente antes de atenção; o que já foi recolhido sai
 function Get-Problemas($Resultados) {
-    foreach ($estado in 'urgente', 'atencao') { @($Resultados) | Where-Object { $_ -and $_.Estado -eq $estado -and -not $_.Recolhido } }
+    # o WMI parado vem antes de tudo: é ele que explica o que ficou sem resposta
+    $abertos = @($Resultados | Where-Object { $_ -and $_.Estado -in 'urgente', 'atencao' -and -not $_.Recolhido })
+    $abertos | Where-Object { $_.Id -eq 'wmi' }
+    foreach ($estado in 'urgente', 'atencao') { $abertos | Where-Object { $_.Estado -eq $estado -and $_.Id -ne 'wmi' } }
 }
 
 function Update-PontoReparar($Resultados) {
@@ -687,6 +690,8 @@ function Set-BlocoResultado($Bloco, $R, $Dados) {
     $cor = 'Texto'; $titulo = $R.Texto; $detalhe = $null; $botao = $null
     if ($R.Estado -eq 'urgente') { $icone = 'error_circle_20_filled'; $cor = 'Erro' }
     elseif ($R.Estado -eq 'atencao') { $cor = 'Alerta' }
+
+    if ($R.Explicacao) { $detalhe = $R.Explicacao }
 
     if ($R.Feito) {
         # o motor manda a frase do que aconteceu; o próximo passo vira botão quando é uma ação curta

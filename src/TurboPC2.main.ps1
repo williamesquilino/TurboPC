@@ -38,6 +38,7 @@ $BibliotecaCompleta = {
 #include biblioteca/tarefas-ajustes.ps1
 #include biblioteca/tarefas-reparo.ps1
 #include biblioteca/modos.ps1
+#include biblioteca/estado.ps1
 #include biblioteca/execucao.ps1
 #include interface/inicializacao.ps1
 }

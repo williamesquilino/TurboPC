@@ -338,6 +338,26 @@ Teste 'a biblioteca de verdade e o motor carregam juntos na thread' {
     Igual '' $caixa.Fim.Faltam
     Igual 60 $caixa.Fim.Tarefas
 }
+Teste 'WMI parado vira achado no topo, com a explicacao, em Reparar e no Inicio' {
+    $travadas = foreach ($i in 'disco', 'protecao', 'equipamento') { "Add-Verificacao -Id $i -Nome '$i' -Icone info_20_regular -Limite 1 -Coletar { Start-Sleep 8; @{} } -Avaliar { }" }
+    $trocas = @($semVerificacoes
+        New-VerificacaoFalsa desligamentos 'Desligamentos' "New-Resultado -Id desligamentos -Estado urgente -Texto 'Desligou sozinho'"
+        $travadas
+        New-VerificacaoFalsa internet 'Internet' "New-Resultado -Id internet -Estado certo -Texto 'ok'"
+        "function Get-ClientesWmi { 'programax (3 vezes)' }") -join "`r`n"
+    $null = New-JanelaLigada $trocas
+    Start-VerificacaoReal; Wait-Trabalho
+    $titulo = 'Uma parte do Windows (WMI) não está respondendo'
+    foreach ($tela in 'reparar', 'inicio') {
+        Show-Tela $tela; $t = Get-Textos
+        Assert-Texto $titulo
+        Verdade ([array]::IndexOf($t, $titulo) -lt [array]::IndexOf($t, 'Desligou sozinho'))
+        Verdade (@($t | Where-Object { $_ -like '*programax (3 vezes)*' }).Count)
+    }
+    # conferir outra coisa depois não apaga o achado nem o repete
+    Start-VerificacaoReal -Ids internet; Wait-Trabalho
+    Igual 1 @(Get-Textos | Where-Object { $_ -eq $titulo }).Count
+}
 Teste 'toda verificacao e todo sintoma tem icone' {
     . $DiagLibrary   # lista limpa: os testes do motor registram verificações de mentira
     foreach ($v in $Global:Verificacoes) { Verdade ((Get-IconeDaVerificacao $v.Id) -ne 'info_20_regular'); Verdade $Icones.ContainsKey((Get-IconeDaVerificacao $v.Id)) }
