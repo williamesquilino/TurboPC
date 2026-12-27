@@ -7,6 +7,8 @@ foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $rai
 $raizInterface = Join-Path (Split-Path $raizTelas) 'interface'
 . (Join-Path $raizInterface 'fps.ps1')
 . (Join-Path $raizInterface 'programas.ps1')
+. (Join-Path $raizInterface 'atualizacao.ps1')
+$AppVersion = '2.0'
 . (Join-Path $raizTelas 'acoes.ps1')
 $EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
 
@@ -66,7 +68,7 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
 
 Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar,limpar,desempenho,jogos,windows,programas,historico' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar,desempenho,jogos,windows,programas,historico,config' ($Telas.Keys -join ',')
     foreach ($id in @($Telas.Keys)) { Verdade ($Telas[$id].Construir) }
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
@@ -856,3 +858,55 @@ Teste 'sem administrador nao desfaz; restauracao abre a do Windows; relatorio pe
     Push-Botao (Get-PorNome 'Restauração'); Verdade ($abertos[0] -like '*rstrui.exe')
     Push-Botao (Get-PorNome 'Relatório'); Verdade ((Get-Textos $UI.Camada) -contains 'Verifique o PC primeiro')
 }
+
+# ------------------------------------------------------------ Configurações
+
+function New-JanelaDeConfig([string]$Trocas = $tudoCerto, [switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada $Trocas -SemAdmin:$SemAdmin
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"; Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+    $Ligacao.PastaLeitor = Join-Path $env:TEMP "tpc2-sem-leitor-$PID"
+    Show-Tela 'config'
+}
+Teste 'configuracoes gravam a escolha e valem ao abrir' {
+    New-JanelaDeConfig
+    $c = Get-PorNome 'Usar o Chocolatey se o winget falhar'; $c.IsChecked = $true; Push-Botao $c
+    Igual $true (Get-Preferencias -Caminho $Ligacao.Config).Chocolatey
+    $null = Set-Preferencia -Nome Tema -Valor escuro -Caminho $Ligacao.Config
+    Set-PreferenciasNaJanela
+    Igual 'escuro' $App.Tema
+    Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+}
+Teste 'escolha que nao grava volta atras e avisa' {
+    New-JanelaDeConfig
+    $Ligacao.Config = "$env:windir\System32\drivers\etc\hosts\config.json"
+    $c = Get-PorNome 'Usar o Chocolatey se o winget falhar'; $c.IsChecked = $true; Push-Botao $c
+    Verdade (-not $c.IsChecked)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Não deu para salvar')
+}
+Teste 'procurar atualizacao usa a consulta injetada e so abre a pagina depois de confirmar' {
+    New-JanelaDeConfig
+    $Ligacao.Procurador = { param($sync, $Repo) $sync.UpdateInfo = [pscustomobject]@{ Version = '9.0'; Url = 'https://exemplo.invalid/versao' } }
+    Push-Botao (Get-PorNome "Procurar atualização: Versão $AppVersion")
+    Wait-Ate { $App.Confirmacao }
+    Igual 0 $abertos.Count
+    Push-Botao (Get-PorNome 'Abrir a página' $UI.Camada)
+    Igual 'https://exemplo.invalid/versao' ($abertos -join ',')
+}
+Teste 'remover leitor so aparece com o leitor, confirma e roda fora da janela' {
+    New-JanelaDeConfig "$tudoCerto`r`nfunction Uninstall-LeitorTemperatura { Add-Content `$env:TPC2_FEITO 'removeu'; @{ Ok = `$true; Texto = 'Leitor removido.' } }"
+    Verdade (-not (Get-PorNome 'Remover leitor: Leitor de temperatura'))
+    $Ligacao.PastaLeitor = $env:TEMP; Show-Tela 'config'
+    Push-Botao (Get-PorNome 'Remover leitor: Leitor de temperatura')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Remover' $UI.Camada); Wait-Trabalho
+    Igual 'removeu' (Get-Feito)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Leitor removido.')
+}
+Teste 'ponto de restauracao pede confirmacao e nao cria sem administrador' {
+    New-JanelaDeConfig -SemAdmin
+    Push-Botao (Get-PorNome 'Criar: Ponto de restauração')
+    Verdade (-not (Test-Ocupado))
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+}
+

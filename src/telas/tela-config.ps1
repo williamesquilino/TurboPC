@@ -1,11 +1,12 @@
 ﻿# [parte] Configurações. Dados = @{ Tema; ModoLeve; PontoRestauracao; Chocolatey; Versao;
-#   Acoes = @{Tema;ModoLeve;PontoRestauracao;Chocolatey;ProcurarAtualizacao;AbrirRegistros;CriarPonto} }
+#   Leitor; Acoes = @{Tema;ModoLeve;PontoRestauracao;Chocolatey;ProcurarAtualizacao;AbrirRegistros;CriarPonto;RemoverLeitor} }
+# A ação de uma chave recebe também o controle, para voltar atrás se não der para gravar
 
 function New-LinhaOpcao([string]$Icone, [string]$Nome, [string]$Dica, [bool]$Ligada, [string]$Acao, $Dados) {
     $c = New-Chave $Nome -Ligada:$Ligada
     Set-Dica $c $Dica
     $c.Tag = @{ Acao = $Acao; Dados = $Dados }
-    $c.add_Click({ $t = $this.Tag; $t.Dados[$t.Acao] = [bool]$this.IsChecked; Invoke-Acao $t.Dados $t.Acao ([bool]$this.IsChecked) })
+    $c.add_Click({ $t = $this.Tag; $t.Dados[$t.Acao] = [bool]$this.IsChecked; Invoke-Acao $t.Dados $t.Acao ([bool]$this.IsChecked) $this })
     New-Linha -Icone $Icone -Texto $Nome -Dica $Dica -Direita $c
 }
 
@@ -32,6 +33,7 @@ function New-TelaConfig([hashtable]$Dados) {
         (New-LinhaBotao 'history_20_regular' 'Ponto de restauração' 'Criar' 'CriarPonto' $Dados)
         (New-LinhaBotao 'arrow_sync_20_regular' "Versão $($Dados.Versao)" 'Procurar atualização' 'ProcurarAtualizacao' $Dados)
         (New-LinhaBotao 'folder_20_regular' 'Registros' 'Abrir' 'AbrirRegistros' $Dados)
+        if ($Dados.Leitor) { New-LinhaBotao 'temperature_20_regular' 'Leitor de temperatura' 'Remover leitor' 'RemoverLeitor' $Dados }
         (New-Linha -Icone 'info_20_regular' -Texto 'Sobre' -Direita (New-Texto 'Gratuito e de código aberto' -Tamanho 12 -Cor 'Texto2')))
     $mais.Margin = '0,10,0,0'
     $mais

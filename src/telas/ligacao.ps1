@@ -25,6 +25,8 @@ function Initialize-Ligacao {
     $Ligacao.EsperaBitLocker = 8
     $Ligacao.Instalador = $appWorker
     $Ligacao.Aba = 0
+    $Ligacao.Procurador = $updateWorker
+    $Ligacao.PastaLeitor = $Global:PastaLeitor
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -584,6 +586,7 @@ function Register-TelasReais {
     Register-Tela -Id windows -Nome 'Windows' -Icone window -Construir { New-VistaDoWindows }
     Register-Tela -Id programas -Nome 'Programas' -Icone apps -Construir { New-VistaDosProgramas }
     Register-Tela -Id historico -Nome 'Histórico' -Icone history -Construir { New-VistaDoHistorico }
+    Register-Tela -Id config -Nome 'Configurações' -Icone settings -Construir { New-VistaDaConfig }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo

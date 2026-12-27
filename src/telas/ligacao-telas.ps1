@@ -535,3 +535,97 @@ function Start-DesfazerReal($Item) {
     }
     Show-Tela historico
 }
+
+# ------------------------------------------------------------ Configurações
+
+function Set-TemaEscolhido([string]$Tema) {
+    Set-Tema $(if ($Tema -eq 'windows') { Get-TemaDoWindows } else { $Tema })
+}
+
+# O que a pessoa escolheu vale ao abrir
+function Set-PreferenciasNaJanela {
+    $p = Get-Preferencias -Caminho $Ligacao.Config
+    Set-TemaEscolhido $p.Tema
+    if ($p.ModoLeve) { $App.Leve = $true }
+}
+
+# Grava e diz se gravou; a chave só fica onde a pessoa deixou quando o arquivo foi salvo
+function Save-Escolha([string]$Nome, $Valor, $Controle) {
+    if (Set-Preferencia -Nome $Nome -Valor $Valor -Caminho $Ligacao.Config) { return $true }
+    if ($Controle) { $Controle.IsChecked = -not $Valor }
+    Show-Aviso 'Não deu para salvar' 'A escolha vale só enquanto o TurboPC estiver aberto.'
+    $false
+}
+
+function New-VistaDaConfig {
+    $p = Get-Preferencias -Caminho $Ligacao.Config
+    New-TelaConfig -Dados @{
+        Tema = $p.Tema; ModoLeve = $p.ModoLeve; PontoRestauracao = $p.PontoRestauracao; Chocolatey = $p.Chocolatey; Versao = $AppVersion
+        Leitor = [bool]($Ligacao.PastaLeitor -and (Test-Path -LiteralPath $Ligacao.PastaLeitor))
+        Acoes = @{
+            Tema = { param($tema) Set-TemaEscolhido $tema; $null = Save-Escolha Tema $tema }
+            ModoLeve = { param($v, $c) if (Save-Escolha ModoLeve $v $c) { $App.Leve = $v -or (Test-ModoLeve) } }
+            PontoRestauracao = { param($v, $c) $null = Save-Escolha PontoRestauracao $v $c }
+            Chocolatey = { param($v, $c) $null = Save-Escolha Chocolatey $v $c }
+            CriarPonto = { Confirm-Ponto }
+            ProcurarAtualizacao = { Start-ProcuraDeAtualizacao }
+            AbrirRegistros = {
+                $pasta = Join-Path $env:ProgramData 'TurboPC\logs'
+                if (Test-Path -LiteralPath $pasta) { & $Ligacao.Abrir $pasta } else { Show-Aviso 'Registros' 'Ainda não há registros neste PC.' }
+            }
+            RemoverLeitor = { Confirm-RemoverLeitor }
+        }
+    }
+}
+
+function Confirm-Ponto {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Criar um ponto de restauração?' -Texto 'O Windows guarda como o sistema está agora. Pode levar alguns minutos.' -Acao 'Criar' -AoConfirmar {
+        Start-Mudanca -Tipo ponto -Corpo {
+            New-TRestorePoint
+            $ultimo = Get-ComputerRestorePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.ConvertToDateTime($_.CreationTime) } | Sort-Object -Descending | Select-Object -First 1
+            @{ Quando = $ultimo }
+        } -AoFim {
+            param($t, $fim, $erro)
+            $texto = if (-not $erro -and $fim.Quando -and ((Get-Date) - $fim.Quando).TotalHours -lt 24) { "Há um ponto de restauração de $($fim.Quando.ToString('dd/MM HH:mm'))." }
+                     else { 'Não deu para criar o ponto de restauração: veja os registros.' }
+            Show-Aviso 'Ponto de restauração' $texto
+        }
+    }
+}
+
+# A consulta é a mesma da 1.x; aqui só se avisa e abre a página, sem trocar arquivo nenhum
+function Start-ProcuraDeAtualizacao {
+    if ($Ligacao.Procurando) { return }
+    $Ligacao.Procurando = $true
+    $p = @{ Trabalhador = $Ligacao.Procurador.ToString(); Repo = $UpdateRepo }
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite 40 -P $p -Corpo {
+        param($P, $Recados, $Controle)
+        $null = & ([scriptblock]::Create($P.Trabalhador)) $Controle $P.Repo
+        @{ Info = $Controle.UpdateInfo; Erro = $Controle.UpdateError }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Procurando = $false
+        if ($App.Confirmacao) { return }
+        $nova = $false
+        try { $nova = [version]$fim.Info.Version -gt [version]$AppVersion } catch {}
+        if ($nova) {
+            Show-Confirmacao -Titulo "Versão $($fim.Info.Version) disponível" -Texto 'Abra a página para baixar.' -Acao 'Abrir a página' -Argumento $fim.Info.Url -AoConfirmar { param($url) & $Ligacao.Abrir $url }
+        }
+        elseif ($fim.Info) { Show-Aviso 'Atualização' "Você já está na versão mais nova ($AppVersion)." }
+        else { Show-Aviso 'Atualização' 'Não deu para procurar agora. Confira a internet.' }
+    }
+}
+
+function Confirm-RemoverLeitor {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Remover o leitor de temperatura?' -Texto 'A temperatura do processador deixa de ser medida.' -Acao 'Remover' -AoConfirmar {
+        Start-Mudanca -Tipo leitor -Corpo { Uninstall-LeitorTemperatura } -AoFim {
+            param($t, $fim, $erro)
+            if ($erro) { $fim = @{ Ok = $false; Texto = "Não deu para remover: $erro" } }
+            Update-TelaAtual config
+            Show-Aviso 'Leitor de temperatura' $fim.Texto
+        }
+    }
+}
+

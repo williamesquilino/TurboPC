@@ -37,6 +37,8 @@ if (-not ($Exemplo -or $Foto -or $Medir)) {
 #include interface/fps.ps1
 # instalar programas também
 #include interface/programas.ps1
+# e procurar versão nova
+#include interface/atualizacao.ps1
 #include telas/acoes.ps1
 
 # dados das telas: também vão como texto para as outras threads
@@ -288,7 +290,7 @@ if ($Foto) {
 }
 
 $null = New-Janela
-if (-not $Exemplo) { Connect-Janela $App.Janela }
+if (-not $Exemplo) { Set-PreferenciasNaJanela; Connect-Janela $App.Janela }
 if ($Medir) {
     Set-ForaDaTela $App.Janela
     $App.Janela.add_ContentRendered({
