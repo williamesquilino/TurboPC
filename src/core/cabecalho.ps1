@@ -14,6 +14,8 @@
       TurboPC.ps1 -List            -> lista os IDs das tarefas
       TurboPC.ps1 -Verificar [-Saida relatorio.html]   -> só verifica e salva o relatório
                                       (sai com 0 = tudo certo, 1 = há problema, 2 = algo não verificado)
+      TurboPC.ps1 -Atualizar       -> procura versão nova e troca os .exe, sem interface
+                                      (sai com 0 = atualizado ou já em dia, 1 = não deu)
       -NoRestorePoint              -> não cria ponto de restauração
 #>
 param(
@@ -23,13 +25,14 @@ param(
     [switch]$NoRestorePoint,
     [switch]$NoPause,
     [switch]$Verificar,
+    [switch]$Atualizar,
     [string]$Saida,
     [ValidateSet('Recomendado','Escritorio','Jogos','Maximo','Gpu')][string]$Perfil = 'Recomendado'
 )
 
 $AppName    = 'TurboPC'
 $AppAuthor  = 'William Silva Esquilino'
-$AppVersion = '1.11.0'
+$AppVersion = '2.0.0'
 
 # Quando compilado com ps2exe: um .exe com "Auto" no nome roda direto um modo (o nome do arquivo diz qual).
 $ExePath    = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName

@@ -1,5 +1,5 @@
 ﻿# Testes do TurboPC, sem Pester. Uso: powershell -NoProfile -ExecutionPolicy Bypass -File testes\rodar.ps1
-# Carrega src\biblioteca e src\diagnostico na ordem do TurboPC.main.ps1 e roda todo testes\*.teste.ps1.
+# Carrega src\biblioteca e src\diagnostico na ordem do TurboPC2.main.ps1 e roda todo testes\*.teste.ps1.
 # Sai com código 1 se algo falhar. -Arquivos <regex> roda só os arquivos com esse nome (para dividir em grupos ao mesmo tempo).
 param([string]$Arquivos = '.')
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ function Fechar([string]$Onde, $Erro) {
 
 # a biblioteca de tarefas também: carregar só consulta o PC, nenhuma tarefa roda
 try {
-    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC.main.ps1') -Encoding UTF8 |
+    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC2.main.ps1') -Encoding UTF8 |
         Where-Object { $_ -match '^\s*#include\s+(biblioteca/\S+)\s*$' } |
         ForEach-Object { Join-Path $raiz "src\$($Matches[1])" })
     $biblioteca = ($partes | ForEach-Object { [IO.File]::ReadAllText($_, [Text.Encoding]::UTF8) }) -join "`r`n"
@@ -40,7 +40,7 @@ try {
 
 # as partes do motor abrem e fecham o mesmo scriptblock: só funcionam juntas
 try {
-    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC.main.ps1') -Encoding UTF8 |
+    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC2.main.ps1') -Encoding UTF8 |
         Where-Object { $_ -match '^\s*#include\s+(diagnostico/\S+)\s*$' } |
         ForEach-Object { Join-Path $raiz "src\$($Matches[1])" })
     if ($partes.Count) {
@@ -51,7 +51,7 @@ try {
 
 # os dados das telas, também um scriptblock só dividido em partes
 try {
-    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC.main.ps1') -Encoding UTF8 |
+    $partes = @(Get-Content (Join-Path $raiz 'src\TurboPC2.main.ps1') -Encoding UTF8 |
         Where-Object { $_ -match '^\s*#include\s+(dados/\S+)\s*$' } |
         ForEach-Object { Join-Path $raiz "src\$($Matches[1])" })
     if ($partes.Count) {
