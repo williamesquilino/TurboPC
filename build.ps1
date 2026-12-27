@@ -2,11 +2,13 @@
 # (sem janela), todos exigindo administrador.
 # Uso: powershell -ExecutionPolicy Bypass -File build.ps1            (gera o .ps1 e compila os .exe)
 #      powershell -ExecutionPolicy Bypass -File build.ps1 -SoGerar   (só gera o TurboPC.ps1)
-param([switch]$SoGerar)
+#      powershell -ExecutionPolicy Bypass -File build.ps1 -Novo      (só gera o TurboPC2.ps1, a janela nova da 2.0)
+param([switch]$SoGerar, [switch]$Novo)
 $ErrorActionPreference = 'Stop'
 $root   = $PSScriptRoot
 $srcDir = Join-Path $root 'src'
-$src    = Join-Path $root 'TurboPC.ps1'
+$nome   = if ($Novo) { 'TurboPC2' } else { 'TurboPC' }
+$src    = Join-Path $root "$nome.ps1"
 $out    = Join-Path $root 'dist'
 $ico    = Join-Path $root 'TurboPC.ico'
 
@@ -18,15 +20,15 @@ function Expand-Part([string]$Path) {
     }
 }
 $banner = '# ARQUIVO GERADO pelo build.ps1 a partir da pasta src\. Não edite aqui: edite os arquivos em src\ e rode o build.'
-$lines  = @($banner) + @(Expand-Part (Join-Path $srcDir 'TurboPC.main.ps1'))
+$lines  = @($banner) + @(Expand-Part (Join-Path $srcDir "$nome.main.ps1"))
 $text   = ($lines -join "`r`n") + "`r`n"
 $errs   = $null
 [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
-if ($errs) { throw "O TurboPC.ps1 gerado tem erro de sintaxe na linha $($errs[0].Extent.StartLineNumber): $($errs[0].Message)" }
+if ($errs) { throw "O $nome.ps1 gerado tem erro de sintaxe na linha $($errs[0].Extent.StartLineNumber): $($errs[0].Message)" }
 # o PowerShell 5.1 precisa de UTF-8 com BOM para os acentos
 [IO.File]::WriteAllText($src, $text, (New-Object Text.UTF8Encoding $true))
-"TurboPC.ps1 gerado: $($lines.Count) linhas"
-if ($SoGerar) { return }
+"$nome.ps1 gerado: $($lines.Count) linhas"
+if ($SoGerar -or $Novo) { return }   # a 2.0 ainda não tem .exe
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 
 if (-not (Test-Path $ico)) {
