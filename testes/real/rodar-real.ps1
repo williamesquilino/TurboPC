@@ -156,8 +156,10 @@ function Test-Reparo {
 
     # cada etapa é conferida por fora, sem usar a leitura do TurboPC
     $sr = @(Get-LinhasSfc $inicio)
+    # prova: o que o Windows escreveu, sem as linhas de rotina
+    $sr | Where-Object { $_ -notmatch 'Verifying|Verify complete|Beginning Verify' } | Set-Content (Join-Path $Saida 'sfc-cbs.txt') -Encoding UTF8
     $semConserto = @($sr | Where-Object { $_ -match 'Cannot repair member file' }).Count
-    $consertados = @($sr | Where-Object { $_ -match 'Repairing corrupted file|Repaired file' }).Count
+    $consertados = @($sr | Where-Object { $_ -match 'Repairing file|Repairing corrupted file|Repaired file' }).Count
     $esperado = if ($semConserto) { 'falhou' } elseif ($consertados) { 'consertou' } else { 'feito' }
     if ($sr.Count) { Conferir 'SFC classificado como o CBS.log mostra' ($e.sfc.Estado -eq $esperado) "TurboPC: $($e.sfc.Estado) - $($e.sfc.Texto); CBS.log: $semConserto sem conserto, $consertados consertados" }
     else { NaoConferido 'SFC' "o CBS.log não tem linhas desta execução; TurboPC: $($e.sfc.Estado) - $($e.sfc.Texto)" }
