@@ -1,7 +1,7 @@
 ﻿# [parte] Correções do diagnóstico: catálogo e execução com novo teste
 # ---------------------------------------------------------------- correções
 # Precisa da biblioteca de tarefas e do motor já carregados. Fica num scriptblock para carregar também em outra thread.
-# "Resolvido" só sai quando um novo teste comprova (no SFC, o código de saída é o próprio teste).
+# "Resolvido" só sai quando um novo teste comprova. O SFC não tem novo teste: nunca diz "resolvido".
 $CorrecaoLibrary = {
     function New-Correcao {
         param([string]$Id, [string]$Nome, [string]$Demora, [string]$Depois, [string]$Tarefa, [string]$Verificacao,
@@ -30,7 +30,7 @@ $CorrecaoLibrary = {
             -Proximo 'Reinicie o computador e tente de novo'
         New-Correcao -Id timesync -Nome 'Acertar o relógio' -Demora 'poucos segundos' -Tarefa timesync -Verificacao relogio -Depois testar `
             -Confirmar:([bool]$Global:IsDomain) -DaEmpresa -Proximo 'Confira a data, a hora e o fuso nas Configurações do Windows'
-        New-Correcao -Id sfc -Nome 'Verificar arquivos do Windows' -Demora '10 a 30 minutos' -Tarefa sfc -Depois codigo `
+        New-Correcao -Id sfc -Nome 'Verificar arquivos do Windows' -Demora '10 a 30 minutos' -Tarefa sfc -Depois sfc `
             -Confirmar -Aviso 'Leva de 10 a 30 minutos. Não desligue o computador.' `
             -Proximo 'Rode o reparo da imagem do Windows (DISM) e depois o SFC de novo'
         New-Correcao -Id limpar -Nome 'Liberar espaço' -Demora 'você escolhe o que limpar' -Depois aberto
@@ -40,7 +40,7 @@ $CorrecaoLibrary = {
     )
 
     # Quem chama é que pede a confirmação (Confirmar e Aviso). As correções de abrir não executam nada aqui.
-    # $Executar recebe ($tarefa, $nome) e devolve @{Id;Ok;Mensagem}; $Verificar recebe o id da verificação.
+    # $Executar recebe ($tarefa, $nome) e devolve @{Id;Ok;Mensagem;Situacao}; $Verificar recebe o id da verificação.
     function Invoke-Correcao {
         param(
             [Parameter(Mandatory)][string]$Id,
@@ -62,9 +62,18 @@ $CorrecaoLibrary = {
         }
 
         switch ($c.Depois) {
-            'reiniciar'   { return & $fim reiniciar 'Aplicado. Falta reiniciar o computador' $c.Proximo }
+            'reiniciar'   {
+                $texto = if ($feito.Situacao -eq 'parcial') { $feito.Mensagem } else { 'Aplicado. Falta reiniciar o computador' }
+                return & $fim reiniciar $texto $c.Proximo
+            }
             'faltatestar' { return & $fim faltatestar 'Aplicado, falta testar' 'Procurar atualizações' }
-            'codigo'      { return & $fim resolvido 'Arquivos do Windows conferidos: nada ficou por consertar' $null }
+            'sfc'         {
+                switch ($feito.Situacao) {
+                    'consertou' { return & $fim reiniciar 'Arquivos do Windows consertados. Falta reiniciar o computador' 'Reinicie o computador' }
+                    'intacto'   { return & $fim faltatestar 'Os arquivos do Windows estão íntegros' 'Se a tela azul voltar, a causa é outra: veja memória, temperatura e drivers' }
+                    default     { return & $fim faltatestar 'Aplicado, falta testar' 'Verifique de novo' }
+                }
+            }
         }
 
         try { $teste = @(& $Verificar $c.Verificacao) | Where-Object { $_.Id -eq $c.Verificacao } | Select-Object -Last 1 }

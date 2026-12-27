@@ -906,8 +906,9 @@ $TaskLibrary = {
             Name='Verificar arquivos do sistema (SFC)'
             Desc='Procura e corrige arquivos do Windows corrompidos. Bom para PC com erros estranhos ou tela azul.'
             Action={
+                $inicio = Get-Date
                 $c = Invoke-Exe "$env:windir\System32\sfc.exe" '/scannow'
-                Write-ResultadoReparo (Get-ResultadoSfc $c)
+                Write-ResultadoReparo (Get-ResultadoSfc $c (Get-LinhasSr -Inicio $inicio))
             } }
 
         [pscustomobject]@{ Id='dism'; Cat='Reparo'; Rec=$false; Warn='Precisa de internet e pode levar de 15 a 40 minutos.'
@@ -990,25 +991,93 @@ $TaskLibrary = {
 
     # ---- reparos que só dizem OK depois de conferir
     # A decisão fica nestas funções, com os comandos injetáveis, para os testes não tocarem no Windows.
-    function New-ResultadoReparo([bool]$Ok, [string]$Mensagem) { [pscustomobject]@{ Ok = $Ok; Mensagem = $Mensagem } }
+    # Situacao detalha o que aconteceu, para a correção escolher o que dizer; Nivel é o do log
+    function New-ResultadoReparo([bool]$Ok, [string]$Mensagem, [string]$Situacao, [string]$Nivel) {
+        if (-not $Nivel) { $Nivel = if ($Ok) { 'OK' } else { 'ERRO' } }
+        [pscustomobject]@{ Ok = $Ok; Mensagem = $Mensagem; Situacao = $Situacao; Nivel = $Nivel }
+    }
 
     function Write-ResultadoReparo($Resultado) {
-        Write-TLog "  $($Resultado.Mensagem)" $(if ($Resultado.Ok) { 'OK' } else { 'ERRO' })
+        $Global:TResultadoReparo = $Resultado
+        Write-TLog "  $($Resultado.Mensagem)" $Resultado.Nivel
     }
 
-    function Get-ResultadoSfc($Codigo) {
+    # Linhas "[SR]" do CBS.log escritas desde $Inicio; o log é em inglês em qualquer idioma do Windows.
+    # Não devolve nada se não der para ler tudo. No meio do SFC o CBS.log pode virar CbsPersist_<data>.log.
+    function Get-LinhasSr {
+        param([Parameter(Mandatory)][datetime]$Inicio, [string]$Pasta = "$env:windir\Logs\CBS")
+        try {
+            # o log marca a hora sem os milissegundos
+            $desde = $Inicio.AddTicks(-($Inicio.Ticks % [TimeSpan]::TicksPerSecond))
+            $trocados = @(Get-ChildItem -LiteralPath $Pasta -Filter 'CbsPersist_*' -ErrorAction Stop |
+                Where-Object { $_.LastWriteTime -ge $desde } | Sort-Object Name)
+            # parte que já foi compactada não dá para ler: melhor não afirmar nada
+            foreach ($cab in $trocados | Where-Object Extension -eq '.cab') {
+                if (@($trocados.Name) -notcontains "$($cab.BaseName).log") { return }
+            }
+            $arquivos = @($trocados | Where-Object Extension -eq '.log' | ForEach-Object FullName) + (Join-Path $Pasta 'CBS.log')
+            $linhas = New-Object Collections.ArrayList
+            foreach ($a in $arquivos) {
+                $fluxo = New-Object IO.FileStream $a, 'Open', 'Read', 'ReadWrite, Delete'
+                $leitor = New-Object IO.StreamReader $fluxo
+                try {
+                    while ($null -ne ($l = $leitor.ReadLine())) {
+                        if ($l.IndexOf('[SR]') -lt 0 -or $l -notmatch '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),') { continue }
+                        $hora = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+                        if ($hora -ge $desde) { [void]$linhas.Add($l) }
+                    }
+                } finally { $leitor.Dispose() }
+            }
+            $linhas
+        } catch { Write-TLog "  não deu para ler o CBS.log ($($_.Exception.Message))" 'WARN' }
+    }
+
+    # nome do arquivo citado numa linha [SR], sem o caminho
+    function Get-ArquivoSr([string]$Trecho, [switch]$Ultimo) {
+        $aspas = [regex]::Matches($Trecho, '"([^"]+)"|''([^'']+)''')
+        if ($aspas.Count) {
+            $m = $aspas[$(if ($Ultimo) { $aspas.Count - 1 } else { 0 })]
+            $nome = $m.Groups[1].Value + $m.Groups[2].Value
+        } elseif ($Trecho -match 'file\s+(.+?)(\s+(from|by|of)\s|$)') { $nome = $Matches[1] }
+        else { return }
+        ($nome -split '\\')[-1]
+    }
+
+    # O código de saída do sfc.exe não é documentado: quem diz o que aconteceu é o CBS.log
+    function Get-ResultadoSfc($Codigo, [string[]]$Linhas) {
         $onde = 'Detalhes em C:\Windows\Logs\CBS\CBS.log'
-        if ($null -ne $Codigo -and $Codigo -eq 0) { New-ResultadoReparo $true "SFC terminou sem pendências. $onde" }
-        else { New-ResultadoReparo $false "SFC não conseguiu concluir (código $Codigo). $onde" }
+        if ($null -eq $Codigo -or $Codigo -ne 0) { return New-ResultadoReparo $false "SFC não conseguiu concluir (código $Codigo). $onde" }
+        $sr = @($Linhas | Where-Object { $_ -match '\[SR\]' })
+        if (-not $sr.Count) { return New-ResultadoReparo $false "não deu para confirmar o resultado do SFC. $onde" semconfirmar }
+        $pendentes = @{}
+        $consertos = 0
+        foreach ($l in $sr) {
+            $texto = ($l -split '\[SR\]\s*', 2)[1]
+            if ($texto -match '^(Cannot repair member file|Could not reproject corrupted file)') {
+                $nome = Get-ArquivoSr $texto
+                if (-not $nome) { $nome = $texto }
+                $pendentes[$nome] = $true
+            } elseif ($texto -match '^(Repairing|Repaired)\b' -and $texto -notmatch '^Repairing \d+ components') {
+                $consertos++
+                $nome = Get-ArquivoSr $texto -Ultimo
+                if ($nome) { $pendentes.Remove($nome) }
+            }
+        }
+        if ($pendentes.Count) { New-ResultadoReparo $false "SFC achou arquivos danificados e não conseguiu consertar. $onde" naoconsertou }
+        elseif ($consertos) { New-ResultadoReparo $true 'SFC consertou arquivos do Windows (reinicie o PC)' consertou }
+        else { New-ResultadoReparo $true 'Os arquivos do Windows estão íntegros' intacto }
     }
 
+    # O "int ip reset" costuma devolver 1 por causa de uma chave protegida, mas aplica o resto
     function Reset-Rede {
         param([scriptblock]$Rodar = { param($a) Invoke-Exe "$env:windir\System32\netsh.exe" $a })
-        $falhas = @(foreach ($a in 'winsock reset', 'int ip reset') {
-            $c = & $Rodar $a
-            if ($c -ne 0) { "netsh $a (código $c)" }
-        })
-        if ($falhas) { New-ResultadoReparo $false "a rede não foi resetada por completo: $($falhas -join ', ')" }
+        $winsock = & $Rodar 'winsock reset'
+        $ip = & $Rodar 'int ip reset'
+        if ($winsock -ne 0) {
+            $resto = if ($ip -eq 0) { '; o resto foi aplicado, é necessário reiniciar o PC' } else { " e o int ip também não (código $ip)" }
+            New-ResultadoReparo $false "o winsock não foi resetado (código $winsock)$resto"
+        }
+        elseif ($ip -ne 0) { New-ResultadoReparo $true 'rede refeita em parte; reinicie e verifique de novo' parcial WARN }
         else { New-ResultadoReparo $true 'pilha de rede resetada (reinicie o PC)' }
     }
 
@@ -1019,10 +1088,20 @@ $TaskLibrary = {
             [scriptblock]$Parar = { param($s) Stop-Service -Name $s -Force -ErrorAction SilentlyContinue },
             [scriptblock]$Iniciar = { param($s)
                 Start-Service -Name $s -ErrorAction SilentlyContinue
-                (Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running' }
+                (Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running' },
+            [scriptblock]$Estado = { param($s)
+                $servico = Get-Service -Name $s -ErrorAction SilentlyContinue
+                @{ Rodando = $servico.Status -eq 'Running'; Desativado = $servico.StartType -eq 'Disabled' } }
         )
         $svcs = 'wuauserv', 'bits', 'cryptsvc', 'msiserver'
+        $antes = @{}
+        foreach ($s in $svcs) {
+            try { $antes[$s] = & $Estado $s }
+            catch { return New-ResultadoReparo $false "não deu para ler o serviço $s; nada foi alterado" }
+            if ($antes[$s].Desativado) { return New-ResultadoReparo $false "o Windows Update está desativado (serviço $s); nada foi alterado" }
+        }
         $falhas = @()
+        $trocadas = 0
         try {
             foreach ($s in $svcs) { $null = & $Parar $s }
             foreach ($d in $Pastas) {
@@ -1040,6 +1119,7 @@ $TaskLibrary = {
                         throw
                     }
                     if ($aparte) { Remove-Item -LiteralPath $aparte -Recurse -Force -ErrorAction SilentlyContinue }
+                    $trocadas++
                     Write-TLog "  $d recriada"
                 } catch { $falhas += "não foi possível renomear $d ($($_.Exception.Message))" }
             }
@@ -1048,10 +1128,14 @@ $TaskLibrary = {
         } finally {
             foreach ($s in $svcs) {
                 $voltou = try { [bool](& $Iniciar $s) } catch { $false }
-                if (-not $voltou) { $falhas += "o serviço $s não voltou" }
+                # o que já estava parado pode ficar assim: o Windows liga quando precisa
+                if (-not $voltou -and $antes[$s].Rodando) { $falhas += "o serviço $s não voltou" }
             }
         }
-        if ($falhas) { New-ResultadoReparo $false "Windows Update não foi resetado: $($falhas -join '; ')" }
+        if ($falhas) {
+            $resumo = if ($trocadas) { 'Windows Update foi refeito só em parte' } else { 'Windows Update não foi resetado' }
+            New-ResultadoReparo $false "${resumo}: $($falhas -join '; ')"
+        }
         else { New-ResultadoReparo $true 'Windows Update resetado' }
     }
 
@@ -1164,7 +1248,7 @@ $TaskLibrary = {
 
     $Global:UndoDir = Join-Path $env:ProgramData 'TurboPC\desfazer'
 
-    # -PassThru devolve @{Id;Ok;Mensagem} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
+    # -PassThru devolve @{Id;Ok;Mensagem;Situacao} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
     # -Historico grava a execução mesmo quando não há nada para desfazer (correções).
     function Invoke-TTasks {
         param([string[]]$Ids, [switch]$RestorePoint, [scriptblock]$OnProgress, [string]$Label = 'Otimização',
@@ -1197,6 +1281,7 @@ $TaskLibrary = {
         foreach ($t in $sel) {
             if ($OnProgress) { $null = & $OnProgress ([int](100 * $i / $total)) $t.Name }
             $tlogNota.Clear()
+            $Global:TResultadoReparo = $null
             Write-TLog "> $($t.Name)" 'STEP'
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
@@ -1207,7 +1292,8 @@ $TaskLibrary = {
                 $tlogNota.ERRO = $_.Exception.Message
             }
             $ok = -not $tlogNota.ContainsKey('ERRO')
-            $feitas += [pscustomobject]@{ Id = $t.Id; Ok = $ok; Mensagem = $(if ($ok) { $tlogNota.OK } else { $tlogNota.ERRO }) }
+            $mensagem = if ($Global:TResultadoReparo) { $Global:TResultadoReparo.Mensagem } elseif ($ok) { $tlogNota.OK } else { $tlogNota.ERRO }
+            $feitas += [pscustomobject]@{ Id = $t.Id; Ok = $ok; Mensagem = $mensagem; Situacao = $Global:TResultadoReparo.Situacao }
             $i++
         }
         if (@($sel | Where-Object Cat -eq 'Limpeza').Count) { Add-UndoNote 'Arquivos apagados na limpeza não voltam (eram temporários e cache, o Windows recria o que precisar).' }
@@ -1573,7 +1659,7 @@ $DiagLibrary = {
 . $DiagLibrary
 # ---------------------------------------------------------------- correções
 # Precisa da biblioteca de tarefas e do motor já carregados. Fica num scriptblock para carregar também em outra thread.
-# "Resolvido" só sai quando um novo teste comprova (no SFC, o código de saída é o próprio teste).
+# "Resolvido" só sai quando um novo teste comprova. O SFC não tem novo teste: nunca diz "resolvido".
 $CorrecaoLibrary = {
     function New-Correcao {
         param([string]$Id, [string]$Nome, [string]$Demora, [string]$Depois, [string]$Tarefa, [string]$Verificacao,
@@ -1602,7 +1688,7 @@ $CorrecaoLibrary = {
             -Proximo 'Reinicie o computador e tente de novo'
         New-Correcao -Id timesync -Nome 'Acertar o relógio' -Demora 'poucos segundos' -Tarefa timesync -Verificacao relogio -Depois testar `
             -Confirmar:([bool]$Global:IsDomain) -DaEmpresa -Proximo 'Confira a data, a hora e o fuso nas Configurações do Windows'
-        New-Correcao -Id sfc -Nome 'Verificar arquivos do Windows' -Demora '10 a 30 minutos' -Tarefa sfc -Depois codigo `
+        New-Correcao -Id sfc -Nome 'Verificar arquivos do Windows' -Demora '10 a 30 minutos' -Tarefa sfc -Depois sfc `
             -Confirmar -Aviso 'Leva de 10 a 30 minutos. Não desligue o computador.' `
             -Proximo 'Rode o reparo da imagem do Windows (DISM) e depois o SFC de novo'
         New-Correcao -Id limpar -Nome 'Liberar espaço' -Demora 'você escolhe o que limpar' -Depois aberto
@@ -1612,7 +1698,7 @@ $CorrecaoLibrary = {
     )
 
     # Quem chama é que pede a confirmação (Confirmar e Aviso). As correções de abrir não executam nada aqui.
-    # $Executar recebe ($tarefa, $nome) e devolve @{Id;Ok;Mensagem}; $Verificar recebe o id da verificação.
+    # $Executar recebe ($tarefa, $nome) e devolve @{Id;Ok;Mensagem;Situacao}; $Verificar recebe o id da verificação.
     function Invoke-Correcao {
         param(
             [Parameter(Mandatory)][string]$Id,
@@ -1634,9 +1720,18 @@ $CorrecaoLibrary = {
         }
 
         switch ($c.Depois) {
-            'reiniciar'   { return & $fim reiniciar 'Aplicado. Falta reiniciar o computador' $c.Proximo }
+            'reiniciar'   {
+                $texto = if ($feito.Situacao -eq 'parcial') { $feito.Mensagem } else { 'Aplicado. Falta reiniciar o computador' }
+                return & $fim reiniciar $texto $c.Proximo
+            }
             'faltatestar' { return & $fim faltatestar 'Aplicado, falta testar' 'Procurar atualizações' }
-            'codigo'      { return & $fim resolvido 'Arquivos do Windows conferidos: nada ficou por consertar' $null }
+            'sfc'         {
+                switch ($feito.Situacao) {
+                    'consertou' { return & $fim reiniciar 'Arquivos do Windows consertados. Falta reiniciar o computador' 'Reinicie o computador' }
+                    'intacto'   { return & $fim faltatestar 'Os arquivos do Windows estão íntegros' 'Se a tela azul voltar, a causa é outra: veja memória, temperatura e drivers' }
+                    default     { return & $fim faltatestar 'Aplicado, falta testar' 'Verifique de novo' }
+                }
+            }
         }
 
         try { $teste = @(& $Verificar $c.Verificacao) | Where-Object { $_.Id -eq $c.Verificacao } | Select-Object -Last 1 }

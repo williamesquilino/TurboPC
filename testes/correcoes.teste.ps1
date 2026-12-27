@@ -65,9 +65,30 @@ Teste 'reset de rede pede reinicio e reset do update falta testar, sem testar na
     Igual 'Procurar atualizações' $wu.Proximo
     Igual 0 $script:testou
 }
-Teste 'sfc segue o codigo de saida' {
-    Igual 'resolvido' (Invoke-Correcao -Id sfc -Executar $feito -Verificar { throw 'nao era para testar' }).Resultado
-    Igual 'naoresolveu' (Invoke-Correcao -Id sfc -Executar { @{ Id = 'sfc'; Ok = $false; Mensagem = 'código 1' } } -Verificar { }).Resultado
+function Sfc([bool]$Ok, [string]$Situacao, [string]$Mensagem = 'x') {
+    { param($id) @{ Id = 'sfc'; Ok = $Ok; Situacao = $Situacao; Mensagem = $Mensagem } }.GetNewClosure()
+}
+$naoTesta = { throw 'nao era para testar' }
+Teste 'sfc que consertou pede reinicio' {
+    Igual 'reiniciar' (Invoke-Correcao -Id sfc -Executar (Sfc $true consertou) -Verificar $naoTesta).Resultado
+}
+Teste 'sfc sem nada danificado = falta testar, apontando outra causa' {
+    $r = Invoke-Correcao -Id sfc -Executar (Sfc $true intacto) -Verificar $naoTesta
+    Igual 'faltatestar' $r.Resultado
+    Igual 'Os arquivos do Windows estão íntegros' $r.Texto
+    Igual 'Se a tela azul voltar, a causa é outra: veja memória, temperatura e drivers' $r.Proximo
+}
+Teste 'sfc nunca diz resolvido' {
+    foreach ($s in 'consertou', 'intacto', '', 'outra') {
+        Verdade ((Invoke-Correcao -Id sfc -Executar (Sfc $true $s) -Verificar (Ve certo)).Resultado -ne 'resolvido')
+    }
+    Igual 'naoresolveu' (Invoke-Correcao -Id sfc -Executar (Sfc $false naoconsertou) -Verificar { }).Resultado
+}
+Teste 'reset de rede em parte: reiniciar, mostrando a mensagem' {
+    $r = Invoke-Correcao -Id netreset -Verificar $naoTesta -Executar {
+        @{ Id = 'netreset'; Ok = $true; Situacao = 'parcial'; Mensagem = 'rede refeita em parte; reinicie e verifique de novo' } }
+    Igual 'reiniciar' $r.Resultado
+    Igual 'rede refeita em parte; reinicie e verifique de novo' $r.Texto
 }
 Teste 'correcao de abrir nao executa nada' {
     $script:rodou = 0
@@ -133,15 +154,27 @@ Teste 'Invoke-TTasks -Historico grava a execucao mesmo sem nada para desfazer' {
     Igual 'Correção: teste' (@(Get-UndoRuns).Label -join ',')
 }
 
+Teste 'Invoke-TTasks leva a mensagem e a situacao do reparo, so da propria tarefa' {
+    $TTasks = @(
+        [pscustomobject]@{ Id = 'a'; Name = 'a'; Cat = 'Teste'; Action = { Write-ResultadoReparo (New-ResultadoReparo $true 'em parte' parcial WARN) } }
+        [pscustomobject]@{ Id = 'b'; Name = 'b'; Cat = 'Teste'; Action = { Write-TLog 'pronto' 'OK' } }
+    )
+    $r = @(Invoke-TTasks -Ids a, b -PassThru)
+    Igual 'True,True' ($r.Ok -join ',')
+    Igual 'em parte|pronto' ($r.Mensagem -join '|')
+    Igual 'parcial|' ($r.Situacao -join '|')
+}
+
 # ---- wureset
 $parar = { param($s) }
 $sobe = { param($s) $true }
+$rodando = { param($s) @{ Rodando = $true; Desativado = $false } }
 
 Teste 'wureset: renomeia, troca a copia antiga e religa' {
     Limpo
     $d = Pasta 'wu1' 'nova'; $null = Pasta 'wu1.old' 'antiga'
     $script:ligados = @()
-    $r = Reset-WindowsUpdate -Pastas $d -Parar $parar -Iniciar { param($s) $script:ligados += $s; $true }
+    $r = Reset-WindowsUpdate -Estado $rodando -Pastas $d -Parar $parar -Iniciar { param($s) $script:ligados += $s; $true }
     Verdade $r.Ok
     Verdade (-not (Test-Path $d))
     Igual 'nova' (Marca "$d.old")
@@ -153,7 +186,7 @@ Teste 'wureset: pasta que nao renomeia = sem sucesso, copia antiga intacta e ser
     $d = Pasta 'wu2' 'atual'; $null = Pasta 'wu2.old' 'antiga'
     $script:ligados = 0
     $preso = Travar $d
-    try { $r = Reset-WindowsUpdate -Pastas $d -Parar $parar -Iniciar { $script:ligados++; $true } }
+    try { $r = Reset-WindowsUpdate -Estado $rodando -Pastas $d -Parar $parar -Iniciar { $script:ligados++; $true } }
     finally { $preso.Close() }
     Igual $false $r.Ok
     Igual 'atual' (Marca $d)
@@ -165,40 +198,158 @@ Teste 'wureset: pasta que nao renomeia = sem sucesso, copia antiga intacta e ser
 }
 Teste 'wureset: servico que nao volta = sem sucesso' {
     $d = Pasta 'wu3' 'x'
-    $r = Reset-WindowsUpdate -Pastas $d -Parar $parar -Iniciar { param($s) $s -ne 'wuauserv' }
+    $r = Reset-WindowsUpdate -Estado $rodando -Pastas $d -Parar $parar -Iniciar { param($s) $s -ne 'wuauserv' }
     Igual $false $r.Ok
     Verdade ($r.Mensagem -match 'wuauserv')
 }
 Teste 'wureset: erro ao parar ainda religa os servicos' {
     $script:ligados = 0
-    $r = Reset-WindowsUpdate -Pastas (Pasta 'wu4' 'x') -Parar { throw 'não parou' } -Iniciar { $script:ligados++; $true }
+    $r = Reset-WindowsUpdate -Estado $rodando -Pastas (Pasta 'wu4' 'x') -Parar { throw 'não parou' } -Iniciar { $script:ligados++; $true }
     Igual $false $r.Ok
     Igual 4 $script:ligados
 }
 Teste 'wureset: pasta que nao existe nao apaga a copia antiga' {
     $null = Pasta 'wu5.old' 'antiga'
-    $r = Reset-WindowsUpdate -Pastas (Join-Path $area 'wu5') -Parar $parar -Iniciar $sobe
+    $r = Reset-WindowsUpdate -Estado $rodando -Pastas (Join-Path $area 'wu5') -Parar $parar -Iniciar $sobe
     Verdade $r.Ok
     Igual 'antiga' (Marca (Join-Path $area 'wu5.old'))
+}
+
+Teste 'wureset: servico que ja estava parado pode ficar parado' {
+    $estado = { param($s) @{ Rodando = $s -eq 'cryptsvc'; Desativado = $false } }
+    $r = Reset-WindowsUpdate -Estado $estado -Pastas (Pasta 'wu6' 'x') -Parar $parar -Iniciar { param($s) $s -eq 'cryptsvc' }
+    Verdade $r.Ok
+}
+Teste 'wureset: servico desativado = nem comeca' {
+    $d = Pasta 'wu7' 'x'
+    $script:mexeu = 0
+    $estado = { param($s) @{ Rodando = $false; Desativado = $s -eq 'wuauserv' } }
+    $r = Reset-WindowsUpdate -Estado $estado -Pastas $d -Parar { $script:mexeu++ } -Iniciar { $script:mexeu++; $true }
+    Igual $false $r.Ok
+    Verdade ($r.Mensagem -match 'Windows Update está desativado')
+    Igual 0 $script:mexeu
+    Igual 'x' (Marca $d)
+}
+Teste 'wureset: sem conseguir ler os servicos = nem comeca' {
+    $d = Pasta 'wu8' 'x'
+    $r = Reset-WindowsUpdate -Estado { throw 'x' } -Pastas $d -Parar $parar -Iniciar $sobe
+    Igual $false $r.Ok
+    Igual 'x' (Marca $d)
+}
+Teste 'wureset: uma pasta trocada e outra nao = refeito so em parte' {
+    $a = Pasta 'wu9a' 'x'; $b = Pasta 'wu9b' 'x'
+    $preso = Travar $b
+    try { $r = Reset-WindowsUpdate -Estado $rodando -Pastas $a, $b -Parar $parar -Iniciar $sobe }
+    finally { $preso.Close() }
+    Igual $false $r.Ok
+    Verdade ($r.Mensagem -match 'só em parte')
+    Verdade ($r.Mensagem -notmatch 'não foi resetado')
+}
+
+# ---- leitura do CBS.log
+$inicio = [datetime]'2026-12-27 10:00:00'
+function SR([string]$Texto, [string]$Hora = '10:05:00') { "2026-12-27 $Hora, Info                  CSI    00000a1b [SR] $Texto" }
+$verifica = (SR 'Verifying 100 components'), (SR 'Beginning Verify and Repair transaction'), (SR 'Verify complete')
+$naoDeu = SR 'Cannot repair member file [l:20{10}]"utc.app.json" of Microsoft-Windows-UTC, Version = 10.0.1 in the store, hash mismatch'
+$consertoAntigo = SR 'Repairing corrupted file [ml:520{260},l:46{23}]"\??\C:\Windows\System32"\[l:24{12}]"utc.app.json" from store'
+
+Teste 'sfc: so verificacao = nada danificado' {
+    $r = Get-ResultadoSfc 0 ($verifica + (SR 'Repairing 0 components') + (SR 'Repair complete'))
+    Verdade $r.Ok
+    Igual 'intacto' $r.Situacao
+    Igual 'Os arquivos do Windows estão íntegros' $r.Mensagem
+}
+Teste 'sfc: linhas de reparo = consertou' {
+    foreach ($l in $consertoAntigo, (SR 'Repaired file \SystemRoot\WinSxS\x.dll by copying from backup'),
+        (SR 'Repairing corrupted file \??\C:\Windows\System32\x.dll from store')) {
+        $r = Get-ResultadoSfc 0 ($verifica + $l)
+        Verdade $r.Ok
+        Igual 'consertou' $r.Situacao
+    }
+}
+Teste 'sfc: Cannot repair = nao consertou' {
+    $r = Get-ResultadoSfc 0 ($verifica + $naoDeu)
+    Igual $false $r.Ok
+    Igual 'naoconsertou' $r.Situacao
+}
+Teste 'sfc: Cannot repair seguido do conserto do mesmo arquivo vale o conserto' {
+    Igual 'consertou' (Get-ResultadoSfc 0 @($naoDeu, $consertoAntigo)).Situacao
+    Igual 'naoconsertou' (Get-ResultadoSfc 0 @($consertoAntigo, $naoDeu)).Situacao
+    Igual 'naoconsertou' (Get-ResultadoSfc 0 @($naoDeu, (SR 'Repaired file \SystemRoot\outro.dll by copying from backup'))).Situacao
+}
+Teste 'sfc: sem linhas SR ou sem leitura = nao deu para confirmar' {
+    foreach ($l in $null, @()) {
+        $r = Get-ResultadoSfc 0 $l
+        Igual $false $r.Ok
+        Verdade ($r.Mensagem -match 'não deu para confirmar')
+    }
+}
+Teste 'sfc: codigo diferente de 0 falha mesmo com o log limpo' { Igual $false (Get-ResultadoSfc 1 $verifica).Ok }
+
+Teste 'CBS.log: so linhas SR a partir do inicio, com o arquivo aberto por outro' {
+    $p = Pasta 'cbs1'
+    Set-Content "$p\CBS.log" @((SR 'antiga' '09:59:59'), (SR 'nova' '10:00:00'), '2026-12-27 10:01:00, Info  CBS  sem marca', 'linha solta [SR]')
+    $aberto = [IO.File]::Open("$p\CBS.log", 'Open', 'ReadWrite', 'ReadWrite')
+    try { $l = @(Get-LinhasSr -Inicio $inicio.AddMilliseconds(700) -Pasta $p) } finally { $aberto.Close() }
+    Igual 1 $l.Count
+    Verdade ($l[0] -match 'nova')
+}
+Teste 'CBS.log trocado no meio: le tambem o CbsPersist' {
+    $p = Pasta 'cbs2'
+    Set-Content "$p\CbsPersist_20261227100500.log" (SR 'primeira' '10:01:00')
+    Set-Content "$p\CbsPersist_20261201000000.log" (SR 'de outro dia' '10:02:00')
+    (Get-Item "$p\CbsPersist_20261227100500.log").LastWriteTime = $inicio.AddMinutes(5)
+    (Get-Item "$p\CbsPersist_20261201000000.log").LastWriteTime = $inicio.AddDays(-20)
+    Set-Content "$p\CBS.log" (SR 'segunda' '10:06:00')
+    $l = @(Get-LinhasSr -Inicio $inicio -Pasta $p)
+    Igual 2 $l.Count
+    Verdade ($l[0] -match 'primeira' -and $l[1] -match 'segunda')
+}
+Teste 'CBS.log: parte compactada ou leitura negada = nao deu para ler' {
+    $p = Pasta 'cbs3'
+    Set-Content "$p\CBS.log" (SR 'x')
+    Set-Content "$p\CbsPersist_20261227100500.cab" 'x'
+    (Get-Item "$p\CbsPersist_20261227100500.cab").LastWriteTime = $inicio.AddMinutes(5)
+    Igual 0 @(Get-LinhasSr -Inicio $inicio -Pasta $p).Count
+    $p = Pasta 'cbs4'
+    Set-Content "$p\CBS.log" (SR 'x')
+    $preso = [IO.File]::Open("$p\CBS.log", 'Open', 'ReadWrite', 'None')
+    try { Igual 0 @(Get-LinhasSr -Inicio $inicio -Pasta $p).Count } finally { $preso.Close() }
+    Igual 0 @(Get-LinhasSr -Inicio $inicio -Pasta (Join-Path $area 'semcbs')).Count
 }
 
 # ---- sfc, rede, fila de impressão e som
 Teste 'sfc: codigo diferente de 0 nao registra sucesso' {
     Limpo
-    Write-ResultadoReparo (Get-ResultadoSfc 1)
+    Write-ResultadoReparo (Get-ResultadoSfc 1 $verifica)
     Igual 0 (LogOk)
-    Verdade (-not (Get-ResultadoSfc -1).Ok)
-    Verdade (-not (Get-ResultadoSfc $null).Ok)
-    Write-ResultadoReparo (Get-ResultadoSfc 0)
+    Verdade (-not (Get-ResultadoSfc -1 $verifica).Ok)
+    Verdade (-not (Get-ResultadoSfc $null $verifica).Ok)
+    Write-ResultadoReparo (Get-ResultadoSfc 0 $verifica)
     Igual 1 (LogOk)
 }
-Teste 'netreset: so e sucesso com os dois netsh em 0' {
+Teste 'netreset: os dois netsh em 0 = sucesso' {
     $script:cmds = @()
     Verdade (Reset-Rede -Rodar { param($a) $script:cmds += $a; 0 }).Ok
     Igual 'winsock reset|int ip reset' ($script:cmds -join '|')
+}
+Teste 'netreset: int ip com 1 = feito em parte, registrado como aviso' {
+    Limpo
     $r = Reset-Rede -Rodar { param($a) [int]($a -eq 'int ip reset') }
+    Verdade $r.Ok
+    Igual 'parcial' $r.Situacao
+    Igual 'rede refeita em parte; reinicie e verifique de novo' $r.Mensagem
+    Write-ResultadoReparo $r
+    Igual 0 (LogOk)
+    Verdade ($Global:TQueue.ToArray() -match '\] WARN ')
+}
+Teste 'netreset: winsock falhou = sem sucesso' {
+    $r = Reset-Rede -Rodar { param($a) [int]($a -eq 'winsock reset') }
     Igual $false $r.Ok
-    Verdade ($r.Mensagem -match 'int ip reset')
+    Verdade ($r.Mensagem -match 'reiniciar')
+    $r = Reset-Rede -Rodar { 1 }
+    Igual $false $r.Ok
+    Verdade ($r.Mensagem -notmatch 'reiniciar')
 }
 Teste 'fila de impressao: vazia e servico de volta = sucesso' {
     $d = Pasta 'spool1' 'trabalho'

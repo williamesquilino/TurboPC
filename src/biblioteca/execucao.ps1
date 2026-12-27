@@ -1,7 +1,7 @@
 ﻿# [parte] Executar tarefas, gravar e aplicar o desfazer; fim da biblioteca
     $Global:UndoDir = Join-Path $env:ProgramData 'TurboPC\desfazer'
 
-    # -PassThru devolve @{Id;Ok;Mensagem} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
+    # -PassThru devolve @{Id;Ok;Mensagem;Situacao} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
     # -Historico grava a execução mesmo quando não há nada para desfazer (correções).
     function Invoke-TTasks {
         param([string[]]$Ids, [switch]$RestorePoint, [scriptblock]$OnProgress, [string]$Label = 'Otimização',
@@ -34,6 +34,7 @@
         foreach ($t in $sel) {
             if ($OnProgress) { $null = & $OnProgress ([int](100 * $i / $total)) $t.Name }
             $tlogNota.Clear()
+            $Global:TResultadoReparo = $null
             Write-TLog "> $($t.Name)" 'STEP'
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
@@ -44,7 +45,8 @@
                 $tlogNota.ERRO = $_.Exception.Message
             }
             $ok = -not $tlogNota.ContainsKey('ERRO')
-            $feitas += [pscustomobject]@{ Id = $t.Id; Ok = $ok; Mensagem = $(if ($ok) { $tlogNota.OK } else { $tlogNota.ERRO }) }
+            $mensagem = if ($Global:TResultadoReparo) { $Global:TResultadoReparo.Mensagem } elseif ($ok) { $tlogNota.OK } else { $tlogNota.ERRO }
+            $feitas += [pscustomobject]@{ Id = $t.Id; Ok = $ok; Mensagem = $mensagem; Situacao = $Global:TResultadoReparo.Situacao }
             $i++
         }
         if (@($sel | Where-Object Cat -eq 'Limpeza').Count) { Add-UndoNote 'Arquivos apagados na limpeza não voltam (eram temporários e cache, o Windows recria o que precisar).' }
