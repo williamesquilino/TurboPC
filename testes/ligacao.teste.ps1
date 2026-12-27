@@ -62,7 +62,7 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
 
 Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar,limpar' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar,desempenho,windows' ($Telas.Keys -join ',')
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -564,5 +564,103 @@ function Get-ItensLimpeza { param($Progresso, $Controle)
     Push-Botao (Get-PorNome 'Cancelar')
     Get-Lido limpar
     Assert-Texto 'Não medido', 'Limpar'
+}
+
+# ------------------------------------------------------------ Desempenho e Windows
+
+$ajustesFalsos = @'
+$Global:Modes = [ordered]@{ Recomendado = @{ Ids = @('powerplan', 'startupdelay', 'temp') } }
+function Get-ProfileIds($m) { @($Global:Modes[$m].Ids) }
+$TTasks = @(
+    @{ Id = 'powerplan'; Name = 'Energia no máximo'; Warn = '' }
+    @{ Id = 'startupdelay'; Name = 'Iniciar mais rápido'; Warn = '' }
+    @{ Id = 'temp'; Name = 'Temporários'; Warn = '' })
+function Get-EstadoTarefa { param([string[]]$Ids)
+    foreach ($id in $Ids) {
+        $e = @{ Id = $id; Estado = 'desligado'; Bloqueado = $false; Motivo = $null }
+        if ($id -eq 'startupdelay') { $e.Estado = 'ligado' }
+        if ($id -eq 'visualfx') { $e.Estado = 'parcial' }
+        if ($id -eq 'transparency') { $e.Estado = 'desconhecido'; $e.Motivo = 'Sem como ler' }
+        if ($id -eq 'browserbg') { $e.Bloqueado = $true; $e.Motivo = 'Política da empresa' }
+        if ($id -eq 'powerplan' -and (Get-Content $env:TPC2_FEITO -ErrorAction SilentlyContinue) -contains 'powerplan=True') { $e.Estado = 'ligado' }
+        $e
+    }
+}
+function Set-Chave { param($Id, [bool]$Ligar)
+    Start-Sleep -Milliseconds 300; Add-Content $env:TPC2_FEITO "$Id=$Ligar"
+    if ($Id -eq 'visualfx') { return @{ Id = $Id; Resultado = 'naomudou'; Estado = 'parcial'; Texto = 'O Windows continua como antes' } }
+    @{ Id = $Id; Resultado = 'mudou'; Estado = 'ligado'; Texto = 'Agora está ligado' }
+}
+function Invoke-TTasks { param($Ids, $Label, [switch]$PassThru, [switch]$Historico, $OnProgress, [switch]$RestorePoint)
+    Add-Content $env:TPC2_FEITO "$Label|$($Ids -join ',')|$([bool]$RestorePoint)"
+    foreach ($i in $Ids) { [pscustomobject]@{ Id = $i; Ok = $true; Mensagem = 'ok' } }
+}
+'@
+function New-JanelaDeAjustes([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$ajustesFalsos" -SemAdmin:$SemAdmin
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"; Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+    Show-Tela 'desempenho'; Get-Lido chaves
+}
+
+Teste 'chaves mostram o estado lido; parcial, desconhecido e bloqueado tem aparencia e motivo proprios' {
+    New-JanelaDeAjustes
+    Verdade (-not (Get-PorNome 'Energia no máximo').IsChecked)
+    Verdade ([bool](Get-PorNome 'Iniciar mais rápido').IsChecked)
+    Assert-Texto 'Parcial', 'Não verificado', 'Bloqueado'
+    Verdade (-not (Get-PorNome 'Fechar navegadores de verdade').IsEnabled)
+    $b = Get-PorNome 'Ligar: Sem transparência'
+    Verdade ($b.ToolTip.Text -like '*Sem como ler*')
+    Verdade (-not (Get-PorNome 'Sem transparência'))
+}
+Teste 'chave so muda de posicao depois da releitura' {
+    New-JanelaDeAjustes
+    $c = Get-PorNome 'Energia no máximo'
+    $c.IsChecked = $true; Push-Botao $c
+    Verdade (-not $c.IsChecked); Verdade (-not $c.IsEnabled)
+    Wait-Trabalho
+    Verdade ([bool](Get-PorNome 'Energia no máximo').IsChecked)
+    Igual 'powerplan=True' (Get-Feito)
+}
+Teste 'chave que nao pega fica como estava e avisa' {
+    New-JanelaDeAjustes
+    $c = Get-PorNome 'Menos animações'; $c.IsChecked = $true; Push-Botao $c
+    Wait-Trabalho
+    Verdade (-not (Get-PorNome 'Menos animações').IsChecked)
+    Verdade ((Get-Textos $UI.Camada) -contains 'O Windows continua como antes')
+}
+Teste 'modo passa pela revisao em palavras simples e usa o ponto de restauracao da preferencia' {
+    New-JanelaDeAjustes
+    Push-Botao (Get-PorNome 'Aplicar')
+    $texto = (Get-Textos $UI.Camada) -join ' '
+    Verdade ($texto -like '*Vai aplicar 2: Energia no máximo, Temporários.*')
+    Verdade ($texto -like '*ponto de restauração*')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Aplicar' $UI.Camada)
+    Wait-Trabalho
+    Igual 'Modo Recomendado|powerplan,startupdelay,temp|True' (Get-Feito)
+}
+Teste 'com a preferencia desligada o modo nao cria ponto' {
+    New-JanelaDeAjustes
+    $null = Set-Preferencia -Nome PontoRestauracao -Valor $false -Caminho $Ligacao.Config
+    Reset-Leitura chaves; Show-Tela 'desempenho'; Get-Lido chaves
+    Push-Botao (Get-PorNome 'Aplicar')
+    Verdade (((Get-Textos $UI.Camada) -join ' ') -notlike '*ponto de restauração*')
+    Push-Botao (Get-PorNome 'Aplicar' $UI.Camada); Wait-Trabalho
+    Verdade ((Get-Feito) -like '*|False')
+    Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+}
+Teste 'sem administrador nem chave nem modo mudam nada' {
+    New-JanelaDeAjustes -SemAdmin
+    $c = Get-PorNome 'Energia no máximo'; $c.IsChecked = $true; Push-Botao $c
+    Verdade (-not (Test-Ocupado)); Verdade (-not $c.IsChecked)
+    Close-Confirmacao
+    Push-Botao (Get-PorNome 'Aplicar'); Push-Botao (Get-PorNome 'Aplicar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+}
+Teste 'Windows usa a mesma leitura' {
+    New-JanelaDeAjustes
+    Show-Tela 'windows'
+    Assert-Texto 'Menos coleta de dados', 'Mostrar o tipo dos arquivos'
 }
 

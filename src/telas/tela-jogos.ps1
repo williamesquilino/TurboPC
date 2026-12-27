@@ -5,7 +5,8 @@ function New-TelaJogos([hashtable]$Dados) {
     $otimizar = New-Botao 'Otimizar' -Principal
     $otimizar.Tag = $Dados
     $otimizar.add_Click({
-        Show-Confirmacao -Titulo 'Otimizar para jogos?' -Texto 'Aplica o modo Jogos. Dá para desfazer no Histórico.' -Acao 'Otimizar' -Origem $this -Argumento $this.Tag -AoConfirmar {
+        $texto = if ($this.Tag.Resumo) { $this.Tag.Resumo } else { 'Aplica o modo Jogos. Dá para desfazer no Histórico.' }
+        Show-Confirmacao -Titulo 'Otimizar para jogos?' -Texto $texto -Acao 'Otimizar' -Origem $this -Argumento $this.Tag -AoConfirmar {
             param($d) Invoke-Acao $d 'Otimizar'
         }
     })
