@@ -17,6 +17,7 @@ $ui.BtnOpenLogs.Add_Click({ Start-Process explorer.exe $LogDir })
 $ui.BtnUndo.Add_Click({ $ui.Tabs.SelectedItem = $ui.TabLog })
 $ui.BtnUsage.Add_Click({ Initialize-Usage -Ask })
 $ui.BtnFps.Add_Click({ Start-FpsTest })
+$ui.BtnSlow.Add_Click({ Start-SlowTest })
 # espaço em disco
 $ui.BtnSpaceScan.Add_Click({ Start-DiskScan $script:SpaceDrive $null })
 $ui.BtnFreeSafe.Add_Click({ if ($script:SafeJunkIds) { Start-Run @($script:SafeJunkIds) ([bool]$ui.ChkRestore.IsChecked) 'tasks' 'Liberar espaço'; $script:SpaceStale = $true } })

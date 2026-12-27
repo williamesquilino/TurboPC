@@ -6,6 +6,12 @@ if ($List) {
     exit
 }
 
+if ($Verificar) {
+    # uma falha inesperada nunca pode sair como "tudo certo"
+    try { exit (Invoke-ModoVerificar $Saida) }
+    catch { Write-Host "A verificação falhou: $($_.Exception.Message)" -ForegroundColor Red; exit 2 }
+}
+
 if ($Auto) {
     $ids = if ($Tasks) { $Tasks | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } }
            else { Write-Host "Perfil: $Perfil" -ForegroundColor Cyan; Get-ProfileIds $Perfil }

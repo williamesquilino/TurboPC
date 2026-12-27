@@ -10,6 +10,14 @@
 #include biblioteca/tarefas-reparo.ps1
 #include biblioteca/modos.ps1
 #include biblioteca/execucao.ps1
+#include diagnostico/base.ps1
+#include diagnostico/lentidao-causas.ps1
+#include diagnostico/lentidao-coleta.ps1
+#include diagnostico/verificacoes-sistema.ps1
+#include diagnostico/verificacoes-rede-som.ps1
+#include diagnostico/verificacoes-saude.ps1
+#include diagnostico/execucao.ps1
+#include diagnostico/relatorio.ps1
 #include core/linha-de-comando.ps1
 #include interface/xaml/janela-e-estilos.xaml
 #include interface/xaml/painel.xaml
@@ -29,6 +37,7 @@
 #include interface/espaco-analise.ps1
 #include interface/espaco-tela.ps1
 #include interface/fps.ps1
+#include interface/lentidao.ps1
 #include interface/programas.ps1
 #include interface/execucao.ps1
 #include interface/revisao.ps1
