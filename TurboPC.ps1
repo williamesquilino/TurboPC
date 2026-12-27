@@ -1292,6 +1292,294 @@ $TaskLibrary = {
         $TTasks | Where-Object { $ex -contains $_.Id -and $ids -notcontains $_.Id } | ForEach-Object Id
     }
 
+    # A definição do que cada tarefa grava é a própria Action: para ler, ela roda com as funções de gravação
+    # trocadas por anotadores. Nenhuma lista à parte, e aplicar continua exatamente como antes.
+
+    $Global:BuildWindows = [Environment]::OSVersion.Version.Build
+    $Global:ChaveCategorias = 'Desempenho', 'Privacidade', 'Jogos', 'Ajustes'
+    # sem o valor gravado, o Windows já se comporta como o ajuste: ausência não prova "desligado"
+    $Global:PadraoJaLigado = @('gamemode')
+
+    # Só roda simulada a Action que usa apenas estes comandos (leituras, ou gravações que a simulação troca).
+    # Qualquer outra coisa (apagar, .NET, programa externo, arquivo) deixa a tarefa sem leitura: nunca se executa no escuro.
+    function Test-AcaoSimulavel($Tarefa) {
+        $comandos = 'Set-Reg', 'Set-Svc', 'Disable-TTask', 'Save-PowerPlan', 'Add-UndoItem', 'Add-UndoNote', 'Write-TLog', 'powercfg', 'Invoke-Exe', 'New-Item',
+                    'Get-GameExes', 'Resolve-UserPath', 'Get-Item', 'Get-ItemProperty', 'Get-ChildItem', 'Test-Path', 'Join-Path', 'Get-Date', 'Where-Object', 'ForEach-Object', 'Out-Null'
+        $ast = $Tarefa.Action.Ast
+        foreach ($c in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
+            $nome = $c.GetCommandName()
+            if (-not $nome -or $comandos -notcontains $nome) { return $false }
+        }
+        foreach ($m in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) {
+            if ('GetValueNames', 'GetSubKeyNames', 'ContainsKey' -notcontains "$($m.Member)") { return $false }
+        }
+        foreach ($r in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FileRedirectionAst] }, $true)) {
+            if ($r.Location.Extent.Text -ne '$null') { return $false }
+        }
+        $true
+    }
+
+    # O que a tarefa gravaria: @{T='reg';P;N;S} | @{T='svc';N;S} | @{T='task';P;N} | @{T='power';G} | @{T='hib'}
+    function Get-EscritasDaTarefa($Tarefa) {
+        if (-not (Test-AcaoSimulavel $Tarefa)) { throw "A tarefa $($Tarefa.Id) não pode ser simulada" }
+        $escritas = New-Object Collections.ArrayList
+        # estas funções valem só daqui para dentro (a Action as enxerga no lugar das de verdade)
+        function Set-Reg { param([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord') [void]$escritas.Add(@{ T = 'reg'; P = (Resolve-UserPath $Path); N = $Name; S = $Value }) }
+        function Set-Svc { param([string]$Name, [string]$Startup) [void]$escritas.Add(@{ T = 'svc'; N = $Name; S = $Startup }) }
+        function Disable-TTask([string]$TaskPath, [string]$TaskName) { [void]$escritas.Add(@{ T = 'task'; P = $TaskPath; N = $TaskName }) }
+        function Save-PowerPlan {}
+        function Add-UndoItem {}
+        function Add-UndoNote {}
+        function Write-TLog {}
+        function New-Item {}
+        function Invoke-Exe { 0 }
+        function Get-GameExes {}
+        function powercfg {
+            switch ("$($args[0])") {
+                '/setactive'       { [void]$escritas.Add(@{ T = 'power'; G = "$($args[1])".ToLower() }) }
+                '/hibernate'       { [void]$escritas.Add(@{ T = 'hib' }) }
+                '/list'            { & "$env:windir\System32\powercfg.exe" /list }
+                # só leitura: finge que o plano criado é o próprio modelo
+                '/duplicatescheme' { "$($args[1])" }
+            }
+        }
+        $LASTEXITCODE = 0
+        $null = & $Tarefa.Action
+        $escritas.ToArray()
+    }
+
+    # ---------------- leitura do Windows
+    # $a: um item de escrita. Devolve @{Existe;Valor} (energia: também Planos e Politica). Falha de leitura lança erro.
+    function Read-Ajuste($a) {
+        function Abrir([string]$Caminho) {
+            $c = $Caminho -replace '^.*Registry::', '' -replace '^HKCU:', 'HKEY_CURRENT_USER' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE'
+            $raiz, $resto = $c -split '\\', 2
+            $base = switch ($raiz) {
+                'HKEY_CURRENT_USER'  { [Microsoft.Win32.Registry]::CurrentUser }
+                'HKEY_LOCAL_MACHINE' { [Microsoft.Win32.Registry]::LocalMachine }
+                'HKEY_USERS'         { [Microsoft.Win32.Registry]::Users }
+                default              { throw "Raiz de registro desconhecida: $raiz" }
+            }
+            $base.OpenSubKey($resto)
+        }
+        function Valor([string]$Caminho, [string]$Nome) {
+            $k = Abrir $Caminho
+            if (-not $k) { return @{ Existe = $false } }
+            try {
+                if ($k.GetValueNames() -notcontains $Nome) { return @{ Existe = $false } }
+                @{ Existe = $true; Valor = $k.GetValue($Nome, $null, 'DoNotExpandEnvironmentNames') }
+            } finally { $k.Close() }
+        }
+        $energia = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
+        switch ($a.T) {
+            'reg'  { Valor $a.P $(if ($a.N -eq '(default)') { '' } else { $a.N }) }
+            'svc'  { Valor "HKLM:\SYSTEM\CurrentControlSet\Services\$($a.N)" 'Start' }
+            'hib'  { Valor $energia 'HibernateEnabled' }
+            'power' {
+                $r = Valor "$energia\User\PowerSchemes" 'ActivePowerScheme'
+                $k = Abrir "$energia\User\PowerSchemes"
+                if ($k) { $r.Planos = @($k.GetSubKeyNames()); $k.Close() }
+                $r.Politica = (Valor 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings' 'ActivePowerScheme').Existe
+                $r
+            }
+            'task' {
+                # o Get-ScheduledTask leva mais de 1 s só para carregar
+                if (-not $Global:Agendador) { $Global:Agendador = New-Object -ComObject Schedule.Service; $Global:Agendador.Connect() }
+                try { @{ Existe = $true; Valor = [bool]$Global:Agendador.GetFolder($a.P.TrimEnd('\')).GetTask($a.N).Enabled } }
+                catch {
+                    $e = $_.Exception
+                    while ($e) { if ((0x80070002, 0x80070003) -contains $e.HResult) { return @{ Existe = $false } }; $e = $e.InnerException }
+                    throw
+                }
+            }
+        }
+    }
+
+    function Get-ChaveEscrita($e) {
+        switch ($e.T) { 'reg' { "reg|$($e.P)|$($e.N)" } 'svc' { "svc|$($e.N)" } 'task' { "task|$($e.P)$($e.N)" } default { $e.T } }
+    }
+
+    # o que o TurboPC já gravou no registro, para não confundir com política da empresa
+    function Get-GravadosPeloTurbo {
+        $meus = @{}
+        foreach ($r in Get-UndoRuns) { foreach ($i in @($r.Items)) { if ($i.T -eq 'reg') { $meus["$($i.P)|$($i.N)"] = $true } } }
+        $meus
+    }
+
+    # Estado completo de uma tarefa; Atuais são as escritas que hoje estão no Windows
+    function Get-EstadoDetalhado([string]$Id, [scriptblock]$Ler, [hashtable]$Meus) {
+        $r = @{ Id = $Id; Estado = 'desconhecido'; Bloqueado = $false; Motivo = $null; Atuais = @() }
+        function Dizer($estado, $motivo) { $r.Estado = $estado; $r.Motivo = $motivo; $r }
+
+        $t = $TTasks | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+        if (-not $t) { return Dizer desconhecido 'Tarefa desconhecida' }
+        if ($Global:ChaveCategorias -notcontains $t.Cat) { return Dizer naoaplica 'É uma ação, não uma chave' }
+        if ($t.Warn -match '^Só Windows 11' -and $Global:BuildWindows -lt 22000) { return Dizer naoaplica 'Só existe no Windows 11' }
+        if ($Id -eq 'nvidiadrv' -and -not $Global:HasNvidia) { return Dizer naoaplica 'Nenhuma placa NVIDIA neste PC' }
+        if ($Id -eq 'amddrv' -and -not $Global:HasAmd) { return Dizer naoaplica 'Nenhuma placa AMD neste PC' }
+        if (-not (Test-AcaoSimulavel $t)) {
+            if ($t.Action.Ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and "$($n.GetCommandName())" -like 'Remove-*' }, $true)) {
+                return Dizer naoaplica 'Remove programas: é uma ação, não uma chave'
+            }
+            return Dizer desconhecido 'O ajuste é gravado por outro programa e não dá para ler de volta'
+        }
+
+        $certas = 0; $erradas = 0; $atuais = @(); $duvida = $null; $ausentes = 0
+        try {
+            $escritas = Get-EscritasDaTarefa $t
+            foreach ($e in $escritas) {
+                $v = & $Ler $e
+                $aplicada = $false
+                # serviço ou tarefa que este Windows não tem não conta
+                if (-not $v.Existe -and ($e.T -eq 'svc' -or $e.T -eq 'task')) { continue }
+                switch ($e.T) {
+                    'reg' {
+                        $aplicada = $v.Existe -and (@($v.Valor) -join ',') -ceq (@($e.S) -join ',')
+                        if (-not $v.Existe) { $ausentes++ }
+                        if ($e.P -match '\\Policies\\' -and $v.Existe -and $Global:IsDomain -and -not $Meus["$($e.P)|$($e.N)"]) {
+                            $r.Bloqueado = $true; $r.Motivo = 'Controlado pela política da empresa'
+                        }
+                    }
+                    'svc'  { $aplicada = $v.Valor -eq 4 }
+                    'task' { $aplicada = -not $v.Valor }
+                    'hib'  { if (-not $v.Existe) { $duvida = 'O Windows não informa se a hibernação está ligada' }; $aplicada = $v.Existe -and $v.Valor -eq 0 }
+                    'power' {
+                        if (-not $v.Existe) { $duvida = 'Não deu para ler o plano de energia' }
+                        $ativo = "$($v.Valor)".ToLower()
+                        $aplicada = $ativo -eq $e.G
+                        # equilibrado e economia com certeza não são o plano; uma cópia de plano não dá para reconhecer
+                        if (-not $aplicada -and @($v.Planos) -notcontains $e.G -and '381b4222-f694-41f0-9685-ff5bb260df2e', 'a1841308-3541-4fab-bc81-f71556f20b4a' -notcontains $ativo) {
+                            $duvida = 'O plano em uso é uma cópia: não dá para saber de qual'
+                        }
+                        if ($v.Politica) { $r.Bloqueado = $true; $r.Motivo = 'Plano de energia definido pela empresa' }
+                    }
+                }
+                if ($aplicada) { $certas++; $atuais += $e } else { $erradas++ }
+            }
+        } catch {
+            return Dizer desconhecido 'Não deu para ler este ajuste'
+        }
+        $r.Atuais = $atuais
+
+        # a lista de jogos é varredura de disco: não entra na leitura rápida
+        if ($Id -eq 'gpupref' -and -not $erradas) { return Dizer desconhecido 'Não dá para conferir todos os jogos sem varrer o disco' }
+        if (-not ($certas + $erradas)) {
+            if ($Id -eq 'browserbg') { $r.Bloqueado = $true; return Dizer naoaplica 'Os navegadores têm políticas próprias: o TurboPC não mexe' }
+            if ($Id -eq 'amddrv') { return Dizer desconhecido 'Não achei as configurações do driver AMD' }
+            return Dizer naoaplica 'Este Windows não tem o que o ajuste muda'
+        }
+        if ($duvida) { return Dizer desconhecido $duvida }
+        if ($Global:PadraoJaLigado -contains $Id -and $ausentes -eq $erradas -and -not $certas) { return Dizer desconhecido 'Sem valor gravado, vale o padrão do Windows' }
+        $r.Estado = if (-not $erradas) { 'ligado' } elseif (-not $certas) { 'desligado' } else { 'parcial' }
+        $r
+    }
+
+    # Devolve, na ordem pedida, @{Id;Estado;Bloqueado;Motivo}. Estado: ligado, desligado, parcial, desconhecido ou naoaplica.
+    function Get-EstadoTarefa {
+        param([Parameter(Mandatory)][string[]]$Ids, [scriptblock]$Ler = { param($a) Read-Ajuste $a })
+        $meus = if ($Global:IsDomain) { Get-GravadosPeloTurbo } else { @{} }
+        foreach ($id in $Ids) {
+            $r = Get-EstadoDetalhado $id $Ler $meus
+            @{ Id = $r.Id; Estado = $r.Estado; Bloqueado = $r.Bloqueado; Motivo = $r.Motivo }
+        }
+    }
+
+    # ---------------- ligar e desligar
+    function Get-ItemRegistrado($i) { switch ($i.T) { 'reg' { "reg|$($i.P)|$($i.N)" } 'svc' { "svc|$($i.N)" } 'task' { "task|$($i.P)$($i.N)" } default { $i.T } } }
+
+    # Do registro de desfazer, um item por coisa que a tarefa gravou e que continua como ele deixou.
+    # Vale a mudança de verdade mais recente: registro em que já estava assim antes não tem para onde voltar.
+    function Get-ItensParaVoltar([object[]]$Atuais, [scriptblock]$Ler, [string]$Id) {
+        $alvos = @{}
+        foreach ($e in $Atuais) { $alvos[(Get-ChaveEscrita $e)] = $e }
+        $vistos = @{}
+        foreach ($rec in Get-UndoRuns) {
+            if ($rec.Undone) { continue }
+            foreach ($i in @($rec.Items)) {
+                $k = Get-ItemRegistrado $i
+                if ($i.Voltou -or $vistos[$k]) { continue }
+                $e = $alvos[$k]
+                # os jogos marcados não estão na leitura rápida: valem se ainda têm o valor gravado
+                if (-not $e -and $Id -eq 'gpupref' -and $i.T -eq 'reg' -and $i.P -like '*\UserGpuPreferences' -and $i.S -eq 'GpuPreference=2;') {
+                    if ((& $Ler $i).Valor -eq $i.S) { $e = $i }
+                }
+                if (-not $e) { continue }
+                $mudou = switch ($i.T) {
+                    'reg'   { -not ($i.E -and (@($i.V) -join ',') -ceq (@($i.S) -join ',')) }
+                    'svc'   { $i.S -ne 'Disabled' }
+                    'power' { "$($i.G)" -ne $e.G }
+                    default { $true }
+                }
+                if (-not $mudou) { continue }
+                $vistos[$k] = $true
+                [pscustomobject]@{ Item = $i; Arquivo = $rec.File }
+            }
+        }
+    }
+
+    # reaproveita o desfazer do Histórico, só com os itens desta chave
+    function Undo-Itens([object[]]$Itens, [string]$Rotulo) {
+        $arquivo = Join-Path $env:TEMP "turbopc-chave-$PID.json"
+        try {
+            [ordered]@{ Date = (Get-Date).ToString('s'); Label = $Rotulo; User = $Global:RunAs; Target = $Global:TargetUser; Version = 1; Tasks = @($Rotulo); Items = @($Itens); Notes = @(); Undone = $null } |
+                ConvertTo-Json -Depth 6 | Set-Content -Path $arquivo -Encoding UTF8
+            Undo-TRun -File $arquivo
+        } finally { Remove-Item -LiteralPath $arquivo -Force -ErrorAction SilentlyContinue }
+    }
+
+    # marca no histórico o que já voltou, para não usar o mesmo valor de novo
+    function Set-ItensVoltados([object[]]$Voltados) {
+        foreach ($grupo in $Voltados | Group-Object Arquivo) {
+            $rec = Get-Content -LiteralPath $grupo.Name -Raw -Encoding UTF8 | ConvertFrom-Json
+            $chaves = @($grupo.Group | ForEach-Object { Get-ItemRegistrado $_.Item })
+            foreach ($i in @($rec.Items)) {
+                if ($chaves -contains (Get-ItemRegistrado $i)) { $i | Add-Member -NotePropertyName Voltou -NotePropertyValue (Get-Date).ToString('s') -Force }
+            }
+            $rec | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $grupo.Name -Encoding UTF8
+        }
+    }
+
+    # Liga ou desliga uma chave e relê. Resultado: mudou, jaestava, parcial, naomudou, naocomprovado, semvolta, bloqueado ou naoaplica.
+    # Só diz "mudou" quando a leitura comprova. $Executar recebe ($id, $ligar, $itens).
+    function Set-Chave {
+        param([Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][bool]$Ligar, [scriptblock]$Executar,
+              [scriptblock]$Ler = { param($a) Read-Ajuste $a })
+        $nome = ($TTasks | Where-Object { $_.Id -eq $Id } | Select-Object -First 1).Name
+        if (-not $Executar) {
+            $Executar = { param($id, $ligar, $itens)
+                if ($ligar) { Invoke-TTasks -Ids $id -Label "Chave: $nome" -PassThru -Historico } else { Undo-Itens $itens "Chave desligada: $nome" } }
+        }
+        function Fim($resultado, $estado, $texto) { @{ Id = $Id; Resultado = $resultado; Estado = $estado; Texto = $texto } }
+
+        $meus = if ($Global:IsDomain) { Get-GravadosPeloTurbo } else { @{} }
+        $antes = Get-EstadoDetalhado $Id $Ler $meus
+        if ($antes.Bloqueado) { return Fim bloqueado $antes.Estado $antes.Motivo }
+        if ($antes.Estado -eq 'naoaplica') { return Fim naoaplica naoaplica $antes.Motivo }
+        $querido = if ($Ligar) { 'ligado' } else { 'desligado' }
+        if ($antes.Estado -eq $querido) { return Fim jaestava $querido "Já estava $querido" }
+
+        $voltar = @()
+        if (-not $Ligar) {
+            $voltar = @(Get-ItensParaVoltar $antes.Atuais $Ler $Id)
+            if (-not $voltar.Count) { return Fim semvolta $antes.Estado 'O TurboPC não tem registro de ter mudado isto neste PC: não dá para voltar por aqui' }
+        }
+        $falha = $null
+        try {
+            $saida = @(& $Executar $Id $Ligar @($voltar | ForEach-Object { $_.Item }))
+            $feito = $saida | Where-Object { $_.Id -eq $Id } | Select-Object -Last 1
+            if ($Ligar -and (-not $feito -or -not $feito.Ok)) { $falha = if ($feito.Mensagem) { $feito.Mensagem } else { 'o ajuste não terminou' } }
+        } catch { $falha = $_.Exception.Message }
+
+        $depois = Get-EstadoDetalhado $Id $Ler $meus
+        if ($falha) { return Fim naomudou $depois.Estado "Não deu certo: $falha" }
+        if (-not $Ligar -and @('desligado', 'parcial') -contains $depois.Estado) { Set-ItensVoltados $voltar }
+        switch ($depois.Estado) {
+            $querido       { Fim mudou $querido "Agora está $querido" }
+            'parcial'      { Fim parcial parcial $(if ($Ligar) { 'Só uma parte do ajuste foi aplicada' } else { 'Só uma parte pôde voltar: o resto não tem registro' }) }
+            'desconhecido' { Fim naocomprovado desconhecido "Foi aplicado, mas não dá para conferir: $($depois.Motivo)" }
+            default        { Fim naomudou $depois.Estado 'O Windows continua como antes' }
+        }
+    }
     $Global:UndoDir = Join-Path $env:ProgramData 'TurboPC\desfazer'
 
     # -PassThru devolve @{Id;Ok;Mensagem;Situacao} por tarefa; sem ele nada sai, para -Auto não imprimir objetos.
@@ -2083,6 +2371,7 @@ $DiagLibrary = {
         if ($null -ne $ms -and $ms -ge 25) {
             $confianca = if ($ms -ge 50 -or $m.Eventos.Disco -gt 0) { 'provavel' } else { 'possivel' }
             $provas = @("resposta de $([math]::Round($ms)) ms sustentada por 20 s (o normal é abaixo de 25 ms)")
+            if ($m.Disco.SemWmi) { $provas += 'medido por gravação de teste, porque o WMI não respondeu' }
             if ($null -ne $m.Disco.Uso) { $provas += "disco ocupado $([math]::Round($m.Disco.Uso))% do tempo" }
             if ($m.Eventos.Disco -gt 0) { $provas += "$($m.Eventos.Disco) erro(s) de disco no registro em 7 dias" }
             Somar disco $confianca 'O disco está demorando a responder' $provas @(
@@ -2152,7 +2441,49 @@ $DiagLibrary = {
                 'A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS') $null
         }
 
+        if ($m.WmiMudo) {
+            $c = New-CausaWmi -Falharam @() -Clientes $m.ClientesWmi
+            Somar $c.Id $c.Confianca $c.Texto $c.Provas $c.Sugestoes $c.Correcao
+        }
+
         @($causas | Where-Object { $_.Confianca -eq 'provavel' }) + @($causas | Where-Object { $_.Confianca -eq 'possivel' })
+    }
+
+    # sugerir apagar ou resetar o repositório do WMI de cara pode estragar o PC: começa por reiniciar
+    function New-CausaWmi([string[]]$Falharam, [string[]]$Clientes) {
+        $provas = @(
+            if ($Falharam) { "não responderam a tempo: $($Falharam -join ', ')" } else { 'uma consulta ao WMI ficou sem resposta durante a medição' }
+            if ($Clientes) { "programas que mais aparecem nas falhas do WMI: $($Clientes -join ', ')" }
+        )
+        @{ Id = 'wmi'; Confianca = 'possivel'; Texto = 'Uma parte do Windows (WMI) não está respondendo'; Provas = $provas; Correcao = 'reiniciar'
+           Sugestoes = @('Reinicie o PC', 'Se voltar depois de reiniciar, atualize ou desinstale o programa que mais aparece nas provas') }
+    }
+
+    # Várias verificações que dependem do WMI estourando o tempo já são um achado. Função sobre os resultados
+    # prontos: serve a qualquer tela. Chamar de novo não repete o achado.
+    function Add-AchadoWmi {
+        param([object[]]$Resultados, [scriptblock]$LerClientes = { Get-ClientesWmi })
+        if (@($Resultados | Where-Object { $_.Id -eq 'wmi' }).Count) { return $Resultados }
+        $dependem = 'lentidao', 'temperatura', 'internet', 'impressora', 'disco', 'protecao', 'equipamento'
+        $lentidao = $Resultados | Where-Object { $_.Id -eq 'lentidao' -and $_.Dados.Medicao } | Select-Object -First 1
+        $jaTem = @($lentidao.Dados.Causas | Where-Object { $_.Id -eq 'wmi' })
+        $falhas = @($Resultados | Where-Object { $dependem -contains $_.Id -and (($_.Motivo -eq 'tempo') -or ($_.Id -eq 'lentidao' -and $_.Dados.Medicao.WmiMudo)) })
+        if ($falhas.Count -lt 3) { return $Resultados }
+        $nomes = @($falhas | ForEach-Object { $id = $_.Id; $v = $Global:Verificacoes | Where-Object { $_.Id -eq $id } | Select-Object -First 1; if ($v) { $v.Nome } else { $id } })
+        $clientes = @(if ($jaTem.Count) { $lentidao.Dados.Medicao.ClientesWmi } else { & $LerClientes })
+        $causa = New-CausaWmi -Falharam $nomes -Clientes $clientes
+        $frase = "$($causa.Texto) (possível): $($causa.Provas -join '; ')"
+
+        if (-not $lentidao) {
+            return @($Resultados) + (New-Resultado -Id wmi -Estado atencao -Texto $causa.Texto -Correcao $causa.Correcao -Detalhe ((@($frase) + $causa.Sugestoes) -join "`n"))
+        }
+        if ($jaTem.Count) { $jaTem[0].Provas = $causa.Provas; return $Resultados }
+        $lentidao.Dados.Causas = @($lentidao.Dados.Causas | Where-Object { $_ }) + $causa
+        $lentidao.Detalhe = (@($lentidao.Detalhe, $frase) | Where-Object { $_ }) -join "`n"
+        if ($lentidao.Dados.SemCausa) {
+            $lentidao.Dados.SemCausa = $false; $lentidao.Estado = 'atencao'; $lentidao.Texto = "Pode ser: $($causa.Texto)"; $lentidao.Correcao = $causa.Correcao
+        }
+        $Resultados
     }
     # diferença entre duas amostras de um contador; parado, ausente ou reiniciado é "não medido"
     function Get-Razao($Antes, $Depois, $BaseAntes, $BaseDepois) {
@@ -2219,9 +2550,120 @@ $DiagLibrary = {
         foreach ($e in $soma.Values) { $e.Cpu = [math]::Round(100 * $e.Cpu / $total, 1); $e }
     }
 
-    function Get-Contador([string]$Classe, [string]$Campos, [string]$Onde) {
-        try { @(Get-CimInstance -Query "SELECT $Campos FROM $Classe $Onde" -ErrorAction Stop) } catch { $null }
+    # ---------------- WMI que não responde
+    # Em PC lento o WMI às vezes trava: a consulta roda à parte, é abandonada no limite e o que já foi medido fica.
+    $Global:LimiteWmi = 5
+    function Invoke-ComLimite {
+        param([scriptblock]$Bloco, [object[]]$Argumentos, [double]$Segundos)
+        if (-not $Global:WmiSessao) { $Global:WmiSessao = [runspacefactory]::CreateRunspace(); $Global:WmiSessao.Open() }
+        $ps = [powershell]::Create()
+        $ps.Runspace = $Global:WmiSessao
+        [void]$ps.AddScript($Bloco.ToString())
+        foreach ($a in $Argumentos) { [void]$ps.AddArgument($a) }
+        $h = $ps.BeginInvoke()
+        if (-not $h.AsyncWaitHandle.WaitOne([int](1000 * $Segundos))) {
+            # consulta presa não dá para interromper: larga a sessão junto com ela
+            [void]$ps.BeginStop($null, $null)
+            $Global:WmiSessao = $null
+            return @{ Respondeu = $false }
+        }
+        $dados = try { $ps.EndInvoke($h) } catch { $null }
+        $ps.Dispose()
+        @{ Respondeu = $true; Dados = $dados }
     }
+
+    function Close-SessaoWmi { if ($Global:WmiSessao) { $Global:WmiSessao.Dispose(); $Global:WmiSessao = $null } }
+
+    # Depois da primeira consulta presa não se tenta mais o WMI. -Demorada: consulta que é lenta por natureza,
+    # ganha mais tempo e não condena as outras se estourar.
+    function Get-Wmi {
+        param([scriptblock]$Consulta, [object[]]$Argumentos, [switch]$Demorada)
+        if ($Global:WmiMudo) { return }
+        $r = Invoke-ComLimite -Bloco $Consulta -Argumentos $Argumentos -Segundos $(if ($Demorada) { 2 * $Global:LimiteWmi } else { $Global:LimiteWmi })
+        if (-not $r.Respondeu) { if (-not $Demorada) { $Global:WmiMudo = $true }; return }
+        $r.Dados
+    }
+
+    function Get-Contador([string]$Classe, [string]$Campos, [string]$Onde) {
+        Get-Wmi -Consulta { param($q) Get-CimInstance -Query $q -ErrorAction Stop } -Argumentos "SELECT $Campos FROM $Classe $Onde"
+    }
+
+    # programas sem WMI. Processo protegido não informa o tempo de processador e fica de fora.
+    function Get-FotoSemWmi {
+        @{
+            Tempo     = [double][datetime]::UtcNow.Ticks
+            Processos = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne 0 -and $_.Id -ne $PID } | ForEach-Object {
+                $cpu = $_.TotalProcessorTime
+                if ($null -ne $cpu) { @{ Id = $_.Id; Nome = $_.ProcessName; Cpu = [double]$cpu.Ticks; MemoriaMB = [int]($_.WorkingSet64 / 1MB) } }
+            })
+        }
+    }
+
+    # os rótulos SERVICE_NAME e PID do sc não são traduzidos
+    function ConvertFrom-ScQueryex([string[]]$Linhas) {
+        $servicos = @{}; $nome = $null
+        foreach ($l in $Linhas) {
+            if ($l -match '^SERVICE_NAME:\s*(.+?)\s*$') { $nome = $Matches[1] }
+            elseif ($nome -and $l -match '^\s+PID\s*:\s*(\d+)') {
+                $id = [int]$Matches[1]
+                if ($id) { $servicos[$id] = @($servicos[$id] | Where-Object { $_ }) + $nome }
+            }
+        }
+        $servicos
+    }
+
+    function Get-ServicosPorPid {
+        $s = @{}
+        foreach ($x in Get-Wmi -Consulta { Get-CimInstance Win32_Service -Filter 'ProcessId <> 0' -ErrorAction Stop } -Demorada) {
+            $s[[int]$x.ProcessId] = @($s[[int]$x.ProcessId] | Where-Object { $_ }) + $x.Name
+        }
+        if (-not $s.Count) { try { $s = ConvertFrom-ScQueryex @(& "$env:SystemRoot\System32\sc.exe" queryex type= service bufsize= 262144) } catch {} }
+        $s
+    }
+
+    # quanto demora uma gravação pequena que só termina quando chega no disco (o da pasta temporária)
+    function Get-RespostaDisco {
+        $arquivo = Join-Path $env:TEMP "turbopc-resposta-$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            $f = New-Object IO.FileStream($arquivo, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096,
+                ([IO.FileOptions]::WriteThrough -bor [IO.FileOptions]::DeleteOnClose))
+            try {
+                $bloco = New-Object byte[] 4096
+                $t = [Diagnostics.Stopwatch]::StartNew()
+                $f.Write($bloco, 0, $bloco.Length)
+                $f.Flush()
+                $t.Elapsed.TotalMilliseconds
+            } finally { $f.Dispose() }
+        } catch {}
+    }
+
+    function Get-DiscoSemWmi([object[]]$Amostras, [int]$Intervalo) {
+        $v = @($Amostras | Where-Object { $null -ne $_ })
+        if (-not $v.Count) { return }
+        $sustentado = Get-LatenciaSustentada $Amostras $Intervalo
+        @{
+            LeituraMs = $null; GravacaoMs = Get-Media $v
+            SustentadoMs = if ($null -ne $sustentado) { [math]::Round($sustentado, 1) } else { $null }
+            Fila = $null; Uso = $null; SemWmi = $true
+        }
+    }
+
+    # os programas que mais aparecem nas falhas do WMI (evento 5858), só pelo nome e só os que ainda estão abertos
+    function Get-ClientesWmi {
+        $nomes = @{}
+        foreach ($p in Get-Process -ErrorAction SilentlyContinue) { $nomes[[int]$p.Id] = $p.ProcessName }
+        $total = @{}
+        try {
+            foreach ($e in Get-Eventos -Max 200 -Filtro @{ LogName = 'Microsoft-Windows-WMI-Activity/Operational'; Id = 5858; StartTime = (Get-Date).AddDays(-1) }) {
+                $no = ([xml]$e.ToXml()).SelectSingleNode("//*[local-name()='ClientProcessId']")
+                $id = [int]$no.InnerText
+                if ($id -ne $PID -and $nomes[$id]) { $total[$nomes[$id]] = 1 + $total[$nomes[$id]] }
+            }
+        } catch {}
+        $total.GetEnumerator() | Sort-Object { $_.Value } -Descending | Select-Object -First 3 |
+            ForEach-Object { "$($_.Key) ($($_.Value) $(if ($_.Value -eq 1) { 'vez' } else { 'vezes' }))" }
+    }
+
     function Get-Media($Valores) {
         $v = @($Valores | Where-Object { $null -ne $_ })
         if ($v.Count) { [math]::Round(($v | Measure-Object -Average).Average, 1) } else { $null }
@@ -2292,7 +2734,8 @@ $DiagLibrary = {
     $Global:ServicosPassageiros = '^(MpKsl|cpuz\d+)'
 
     # O que foi instalado ou atualizado nos últimos 7 dias. Só nomes de produto, nunca caminhos.
-    function Get-Mudancas {
+    function Get-Mudancas([string]$ChaveUsuario) {
+        if (-not $ChaveUsuario) { $ChaveUsuario = Get-ChaveUsuario }
         $desde = (Get-Date).AddDays(-7)
         $campos = { param($e) $h = @{}; foreach ($c in ([xml]$e.ToXml()).Event.EventData.Data) { $h[$c.Name] = $c.'#text' }; $h }
         $lista = @(
@@ -2316,7 +2759,7 @@ $DiagLibrary = {
                 }
             } catch {}
             $base = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-            foreach ($p in Get-ItemProperty "HKLM:\$base", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "$(Get-ChaveUsuario)\$base" -ErrorAction SilentlyContinue) {
+            foreach ($p in Get-ItemProperty "HKLM:\$base", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "$ChaveUsuario\$base" -ErrorAction SilentlyContinue) {
                 if (-not $p.DisplayName -or $p.SystemComponent -or $p.InstallDate -notmatch '^\d{8}$') { continue }
                 $data = [datetime]::MinValue
                 if ([datetime]::TryParseExact($p.InstallDate, 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$data) -and $data -ge $desde.Date) {
@@ -2333,17 +2776,32 @@ $DiagLibrary = {
         param([int]$Segundos = 60, [int]$Intervalo = 2, [scriptblock]$Progresso)
         $amostras = New-Object Collections.ArrayList
         $fotos = New-Object Collections.ArrayList
+        $fotosSem = New-Object Collections.ArrayList
+        $Global:WmiMudo = $false
+        # perguntado já no começo: se o WMI travar no meio, o que não muda já foi lido
+        # -Demorada: num PC lento a primeira consulta demora só para carregar, e isso não é WMI travado
+        $os = Get-Wmi -Consulta { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } -Demorada
+        # sem WMI, mede direto: a lista de programas vem do Get-Process e o disco de uma gravação de teste
+        $amostrar = {
+            $a = Get-Amostra
+            if (-not $a.Discos) { $a.Teste = Get-RespostaDisco }
+            [void]$amostras.Add($a)
+        }
+        $fotografar = {
+            $f = Get-FotoProcessos
+            if ($f) { [void]$fotos.Add($f) } else { [void]$fotosSem.Add((Get-FotoSemWmi)) }
+        }
         $relogio = [Diagnostics.Stopwatch]::StartNew()
-        [void]$amostras.Add((Get-Amostra))
-        $f = Get-FotoProcessos; if ($f) { [void]$fotos.Add($f) }
+        . $amostrar
+        . $fotografar
         $proximaFoto = 10
         for ($n = 1; $n * $Intervalo -le $Segundos; $n++) {
             $espera = [int](1000 * ($n * $Intervalo - $relogio.Elapsed.TotalSeconds))
             if ($espera -gt 0) { Start-Sleep -Milliseconds $espera }
-            [void]$amostras.Add((Get-Amostra))
+            . $amostrar
             # a lista de programas é a leitura mais cara: a cada 10 s basta para a média
             if ($n * $Intervalo -ge $proximaFoto -or ($n + 1) * $Intervalo -gt $Segundos) {
-                $f = Get-FotoProcessos; if ($f) { [void]$fotos.Add($f) }
+                . $fotografar
                 $proximaFoto += 10
             }
             if ($Progresso) { $null = & $Progresso ([int](100 * $n * $Intervalo / $Segundos)) }
@@ -2413,22 +2871,32 @@ $DiagLibrary = {
             }
         }
 
-        $servicos = @{}
-        foreach ($s in Get-CimInstance Win32_Service -Filter 'ProcessId <> 0' -ErrorAction SilentlyContinue) { $servicos[[int]$s.ProcessId] = @($servicos[[int]$s.ProcessId]) + $s.Name }
-        $processos = if ($fotos.Count -ge 2) { @(Get-ProcessosSomados -Fotos $fotos.ToArray() -Processadores ([Environment]::ProcessorCount) -Servicos $servicos | Sort-Object { $_.Cpu } -Descending) } else { $null }
+        # vale o que o WMI mediu; a gravação de teste entra se ele não mediu o suficiente
+        if (-not $disco -or $null -eq $disco.SustentadoMs) {
+            $semWmi = Get-DiscoSemWmi -Amostras @($amostras | Select-Object -Skip 1 | ForEach-Object { $_.Teste }) -Intervalo $Intervalo
+            if ($semWmi -and (-not $disco -or $null -ne $semWmi.SustentadoMs)) { $disco = $semWmi }
+        }
 
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        # as duas listas de fotos não se misturam: nomes e relógios são diferentes
+        $escolhidas = @(if ($fotos.Count -ge 2) { $fotos } else { $fotosSem })
+        $processos = if ($escolhidas.Count -ge 2) { @(Get-ProcessosSomados -Fotos $escolhidas -Processadores ([Environment]::ProcessorCount) -Servicos (Get-ServicosPorPid) | Sort-Object { $_.Cpu } -Descending) } else { $null }
+
         $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
         $tpm = $null; $kb = $null
         if ($build -ge 26100) {
             # a classe Win32_Tpm exige admin; o aparelho aparece para qualquer conta
-            try { $tpm = [bool]@(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SecurityDevices'" -ErrorAction Stop).Count } catch {}
-            $kb = ((Get-CimInstance Win32_QuickFixEngineering -ErrorAction SilentlyContinue).HotFixID -replace '\D' | ForEach-Object { [long]$_ } | Measure-Object -Maximum).Maximum
+            $aparelhos = @(Get-Wmi -Consulta { @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SecurityDevices'" -ErrorAction Stop).Count } -Demorada)
+            if ($aparelhos.Count) { $tpm = [bool]$aparelhos[0] }
+            $kb = (@(Get-Wmi -Consulta { Get-CimInstance Win32_QuickFixEngineering -ErrorAction Stop } -Demorada).HotFixID -replace '\D' | Where-Object { $_ } | ForEach-Object { [long]$_ } | Measure-Object -Maximum).Maximum
         }
-        $antivirus = try {
-            @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop |
-                Where-Object { (Get-EstadoAntivirus $_.productState).Ativo } | ForEach-Object { Get-FabricanteAntivirus $_.displayName } | Sort-Object -Unique).Count
-        } catch { $null }
+        # o @{} separa "nenhum antivírus listado" de "não deu para perguntar"
+        $resposta = Get-Wmi -Consulta { @{ Lista = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop) } } -Demorada
+        $antivirus = if ($resposta) {
+            @(@($resposta)[0].Lista | Where-Object { (Get-EstadoAntivirus $_.productState).Ativo } | ForEach-Object { Get-FabricanteAntivirus $_.displayName } | Sort-Object -Unique).Count
+        } else { $null }
+        $chave = Get-Wmi -Consulta ${function:Get-ChaveUsuario}
+        if (-not $chave) { $chave = 'HKCU:' }
+        Close-SessaoWmi
 
         @{
             Segundos   = $Segundos
@@ -2448,7 +2916,9 @@ $DiagLibrary = {
                     @{ LogName = 'System'; ProviderName = 'stornvme'; Id = 129 }, @{ LogName = 'System'; ProviderName = 'Ntfs'; Id = 55 })
                 LimiteCpu = Get-EventosContados @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 })
             }
-            Mudancas   = @(Get-Mudancas)
+            Mudancas   = @(Get-Mudancas "$chave")
+            WmiMudo    = [bool]$Global:WmiMudo
+            ClientesWmi = @(if ($Global:WmiMudo) { Get-ClientesWmi })
             Antivirus  = $antivirus
             EmJogo     = Test-JogoAberto $processos
             Build      = $build
@@ -2507,6 +2977,7 @@ $DiagLibrary = {
             }
         } catch {})
         $flags = (Get-Contador Win32_PerfRawData_Counters_ProcessorInformation 'Name,PerformanceLimitFlags' "WHERE Name='_Total'").PerformanceLimitFlags
+        Close-SessaoWmi
         @{
             Placa     = Get-TemperaturaNvidia
             Discos    = $discos
@@ -2907,7 +3378,7 @@ $RelatorioLibrary = {
         $nome = {
             param($id)
             $v = $Global:Verificacoes | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-            if ($v) { $v.Nome } else { $id }
+            if ($v) { $v.Nome } elseif ($id -eq 'wmi') { 'Windows (WMI)' } else { $id }
         }
         $item = {
             param($r)
@@ -2924,6 +3395,7 @@ $RelatorioLibrary = {
             "<li class='$classe'><span class='e'>$rotulo</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
         }
 
+        $Resultados = @(Add-AchadoWmi -Resultados $Resultados)
         $corpo = New-Object Text.StringBuilder
         $resumo = Get-Resumo $Resultados
         $frase = if ($resumo.TudoCerto) { 'Tudo certo' } else {
@@ -3005,23 +3477,25 @@ $($corpo.ToString())
 "@
     }
 
-    # só leitura; o que não der para ler fica de fora
+    # só leitura; o que não der para ler fica de fora. Com WMI preso o relatório sai assim mesmo, sem esta tabela.
     function Get-PcRelatorio {
         $pc = [ordered]@{}
-        $so = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        $Global:WmiMudo = $false
+        $so = Get-Wmi -Consulta { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop }
         if ($so) { $pc['Windows'] = "$($so.Caption) (build $($so.BuildNumber))" }
-        $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        $cpu = Get-Wmi -Consulta { Get-CimInstance Win32_Processor -ErrorAction Stop } | Select-Object -First 1
         if ($cpu) { $pc['Processador'] = "$($cpu.Name)".Trim() }
         if ($so) { $pc['Memória'] = "$([math]::Round($so.TotalVisibleMemorySize * 1KB / 1GB)) GB" }
-        $video = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '
+        $video = @(Get-Wmi -Consulta { Get-CimInstance Win32_VideoController -ErrorAction Stop } | ForEach-Object { $_.Name }) -join ', '
         if ($video) { $pc['Vídeo'] = $video }
+        Close-SessaoWmi
         $pc
     }
 
     # -Verificar: só lê o PC, grava o relatório e devolve o código de saída
     function Invoke-ModoVerificar([string]$Saida) {
         Write-Host 'Verificando o computador (nada é alterado)...'
-        $resultados = @(Invoke-Verificacoes)
+        $resultados = @(Add-AchadoWmi -Resultados @(Invoke-Verificacoes))
         foreach ($r in (Get-Resumo $resultados).Ordenados) { Write-Host ('  {0,-14} {1}' -f $r.Estado, $r.Texto) }
         $codigo = Get-CodigoSaida $resultados
         $html = New-RelatorioHtml -Resultados $resultados -Pc (Get-PcRelatorio)

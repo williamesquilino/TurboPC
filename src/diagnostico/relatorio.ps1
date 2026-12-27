@@ -72,7 +72,7 @@ $RelatorioLibrary = {
         $nome = {
             param($id)
             $v = $Global:Verificacoes | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-            if ($v) { $v.Nome } else { $id }
+            if ($v) { $v.Nome } elseif ($id -eq 'wmi') { 'Windows (WMI)' } else { $id }
         }
         $item = {
             param($r)
@@ -89,6 +89,7 @@ $RelatorioLibrary = {
             "<li class='$classe'><span class='e'>$rotulo</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
         }
 
+        $Resultados = @(Add-AchadoWmi -Resultados $Resultados)
         $corpo = New-Object Text.StringBuilder
         $resumo = Get-Resumo $Resultados
         $frase = if ($resumo.TudoCerto) { 'Tudo certo' } else {
@@ -170,23 +171,25 @@ $($corpo.ToString())
 "@
     }
 
-    # só leitura; o que não der para ler fica de fora
+    # só leitura; o que não der para ler fica de fora. Com WMI preso o relatório sai assim mesmo, sem esta tabela.
     function Get-PcRelatorio {
         $pc = [ordered]@{}
-        $so = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        $Global:WmiMudo = $false
+        $so = Get-Wmi -Consulta { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop }
         if ($so) { $pc['Windows'] = "$($so.Caption) (build $($so.BuildNumber))" }
-        $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        $cpu = Get-Wmi -Consulta { Get-CimInstance Win32_Processor -ErrorAction Stop } | Select-Object -First 1
         if ($cpu) { $pc['Processador'] = "$($cpu.Name)".Trim() }
         if ($so) { $pc['Memória'] = "$([math]::Round($so.TotalVisibleMemorySize * 1KB / 1GB)) GB" }
-        $video = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '
+        $video = @(Get-Wmi -Consulta { Get-CimInstance Win32_VideoController -ErrorAction Stop } | ForEach-Object { $_.Name }) -join ', '
         if ($video) { $pc['Vídeo'] = $video }
+        Close-SessaoWmi
         $pc
     }
 
     # -Verificar: só lê o PC, grava o relatório e devolve o código de saída
     function Invoke-ModoVerificar([string]$Saida) {
         Write-Host 'Verificando o computador (nada é alterado)...'
-        $resultados = @(Invoke-Verificacoes)
+        $resultados = @(Add-AchadoWmi -Resultados @(Invoke-Verificacoes))
         foreach ($r in (Get-Resumo $resultados).Ordenados) { Write-Host ('  {0,-14} {1}' -f $r.Estado, $r.Texto) }
         $codigo = Get-CodigoSaida $resultados
         $html = New-RelatorioHtml -Resultados $resultados -Pc (Get-PcRelatorio)
