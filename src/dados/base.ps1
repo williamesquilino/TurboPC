@@ -73,7 +73,7 @@ Desenvolvimento;Node.js LTS;OpenJS.NodeJS.LTS;nodejs-lts;^Node\.js;JavaScript fo
         $base = 'Software\Microsoft\Windows\CurrentVersion'
         # "do usuário" é de quem está logado na tela, mesmo se o app roda com a senha de admin do técnico
         $userLabel = "Usuário $(($Global:TargetUser -split '\\')[-1])"
-        $userStartup = if ($Global:UserHive) { "$($Global:TargetProfile)\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" } else { [Environment]::GetFolderPath('Startup') }
+        $userStartup = if ($Global:UsuarioDesconhecido) { $null } elseif ($Global:UserHive) { "$($Global:TargetProfile)\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" } else { [Environment]::GetFolderPath('Startup') }
         $sources = @(
             @{ Run=(Resolve-UserPath "HKCU:\$base\Run"); Approved=(Resolve-UserPath "HKCU:\$base\Explorer\StartupApproved\Run"); Scope=$userLabel },
             @{ Run="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run";             Approved="HKLM:\$base\Explorer\StartupApproved\Run";   Scope='Todos os usuários' },
@@ -106,6 +106,7 @@ Desenvolvimento;Node.js LTS;OpenJS.NodeJS.LTS;nodejs-lts;^Node\.js;JavaScript fo
     }
 
     function Set-StartupEntry($Entry, [bool]$Enabled) {
+        if ("$($Entry.Approved)".StartsWith($Global:ChaveSemUsuario)) { throw $Global:SemUsuario }
         if (-not (Test-Path $Entry.Approved)) { New-Item -Path $Entry.Approved -Force | Out-Null }
         $bytes = if ($Enabled) { [byte[]](2,0,0,0,0,0,0,0,0,0,0,0) }
                  else { [byte[]](@(3,0,0,0) + [BitConverter]::GetBytes((Get-Date).ToFileTime())) }

@@ -124,6 +124,7 @@
         if ($t.Warn -match '^Só Windows 11' -and $Global:BuildWindows -lt 22000) { return Dizer naoaplica 'Só existe no Windows 11' }
         if ($Id -eq 'nvidiadrv' -and -not $Global:HasNvidia) { return Dizer naoaplica 'Nenhuma placa NVIDIA neste PC' }
         if ($Id -eq 'amddrv' -and -not $Global:HasAmd) { return Dizer naoaplica 'Nenhuma placa AMD neste PC' }
+        if ($Global:UsuarioDesconhecido -and (Test-TarefaDeUsuario $t)) { return Dizer desconhecido 'Não deu para saber quem está usando o PC' }
         if (-not (Test-AcaoSimulavel $t)) {
             if ($t.Action.Ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and "$($n.GetCommandName())" -like 'Remove-*' }, $true)) {
                 return Dizer naoaplica 'Remove programas: é uma ação, não uma chave'
