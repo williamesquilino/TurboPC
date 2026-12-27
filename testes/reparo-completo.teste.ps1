@@ -12,7 +12,7 @@ function Etapas([hashtable]$Troca = @{}) {
     foreach ($id in 'saude', 'ponto', 'chkdsk', 'dism', 'sfc') {
         $valor = if ($Troca.ContainsKey($id)) { $Troca[$id] }
                  elseif ($id -eq 'saude') { New-Resultado -Id disco -Estado certo -Texto 'Disco sem avisos' }
-                 elseif ($id -eq 'sfc') { @{ Ok = $true; Situacao = 'intacto'; Mensagem = 'íntegros' } }
+                 elseif ($id -in 'dism', 'sfc') { @{ Ok = $true; Situacao = 'intacto'; Mensagem = 'íntegros' } }
                  else { @{ Ok = $true } }
         $o = $script:Ordem
         $e[$id] = { [void]$o.Add($id); if ($valor -is [scriptblock]) { & $valor } else { $valor } }.GetNewClosure()
@@ -99,4 +99,39 @@ Teste 'etapas incompletas sao recusadas, para nunca misturar simulacao com repar
     try { Invoke-ReparoCompleto -Etapas $e } catch { $erro = $_.Exception.Message -match 'sfc' }
     Verdade $erro
     Igual 0 $script:Ordem.Count
+}
+
+# o DISM de ponta a ponta: o que Get-ResultadoDism decide é o que o reparo completo recebe
+function Dism($Codigo, $Detectado, $Reparado) {
+    $linhas = if ($null -ne $Detectado) { "Total Detected Corruption: $Detectado", "Total Repaired Corruption: $Reparado" }
+    $d = Get-ResultadoDism $Codigo $linhas
+    @{ Ok = $d.Ok; Situacao = $d.Situacao; Mensagem = $d.Mensagem }
+}
+Teste 'DISM consertou, ou 3010, com SFC intacto = reiniciar' {
+    foreach ($d in (Dism 0 2 2), (Dism 3010 0 0), (Dism 3010 $null $null)) {
+        $r = Invoke-ReparoCompleto -Etapas (Etapas @{ dism = $d })
+        Igual 'consertou' $r.Etapas[3].Estado
+        Igual 'reiniciar' $r.Resultado
+    }
+}
+Teste 'DISM intacto com SFC intacto = nada errado' {
+    Igual 'nadaerrado' (Invoke-ReparoCompleto -Etapas (Etapas @{ dism = (Dism 0 0 0) })).Resultado
+}
+Teste 'DISM sem confirmacao ou sem situacao nunca e nada errado nem consertado' {
+    foreach ($d in (Dism 0 $null $null), @{ Ok = $true }) {
+        foreach ($sfc in @{ Ok = $true; Situacao = 'intacto' }, @{ Ok = $true; Situacao = 'consertou'; Reiniciar = $false }) {
+            $r = Invoke-ReparoCompleto -Etapas (Etapas @{ dism = $d; sfc = $sfc })
+            Igual 'feito' $r.Etapas[3].Estado
+            Igual 'naoconsertou' $r.Resultado
+            Verdade ($r.Proximo -match 'confirmar')
+        }
+    }
+    Igual 'reiniciar' (Invoke-ReparoCompleto -Etapas (Etapas @{ dism = (Dism 0 $null $null); sfc = @{ Ok = $true; Situacao = 'consertou' } })).Resultado
+}
+Teste 'DISM que nao consertou tudo = falhou e nao consertou' {
+    foreach ($d in (Dism 0 2 1), (Dism 1 0 0)) {
+        $r = Invoke-ReparoCompleto -Etapas (Etapas @{ dism = $d })
+        Igual 'falhou' $r.Etapas[3].Estado
+        Igual 'naoconsertou' $r.Resultado
+    }
 }

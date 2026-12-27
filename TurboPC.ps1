@@ -923,8 +923,9 @@ $TaskLibrary = {
             Name='Reparar imagem do Windows (DISM)'
             Desc='Conserta a base que o SFC usa. Rode antes do SFC quando o SFC não conseguir corrigir.'
             Action={
+                $inicio = Get-Date
                 $c = Invoke-Exe "$env:windir\System32\dism.exe" '/Online /Cleanup-Image /RestoreHealth'
-                if ($c -in 0, 3010) { Write-TLog '  DISM concluído sem erros' 'OK' } else { Write-TLog "  DISM terminou com código $c" 'ERRO' }
+                Write-ResultadoReparo (Get-ResultadoDism $c (Get-LinhasDism -Inicio $inicio))
             } }
 
         [pscustomobject]@{ Id='componentcleanup'; Cat='Reparo'; Rec=$false; Warn='Pode levar de 5 a 20 minutos.'
@@ -1010,10 +1011,12 @@ $TaskLibrary = {
         Write-TLog "  $($Resultado.Mensagem)" $Resultado.Nivel
     }
 
-    # Linhas "[SR]" do CBS.log escritas desde $Inicio; o log é em inglês em qualquer idioma do Windows.
-    # Não devolve nada se não der para ler tudo. No meio do SFC o CBS.log pode virar CbsPersist_<data>.log.
-    function Get-LinhasSr {
-        param([Parameter(Mandatory)][datetime]$Inicio, [string]$Pasta = "$env:windir\Logs\CBS")
+    # Linhas do CBS.log que casam com $Padrao, escritas desde $Inicio; o log é em inglês em qualquer idioma do Windows.
+    # Não devolve nada se não der para ler tudo. Durante o reparo o CBS.log pode virar CbsPersist_<data>.log.
+    # -Continuacao aceita linhas sem data (blocos de várias linhas), que valem a hora da última linha datada.
+    function Get-LinhasCbs {
+        param([Parameter(Mandatory)][datetime]$Inicio, [Parameter(Mandatory)][string]$Padrao,
+              [string]$Pasta = "$env:windir\Logs\CBS", [switch]$Continuacao)
         try {
             # o log marca a hora sem os milissegundos
             $desde = $Inicio.AddTicks(-($Inicio.Ticks % [TimeSpan]::TicksPerSecond))
@@ -1025,19 +1028,54 @@ $TaskLibrary = {
             }
             $arquivos = @($trocados | Where-Object Extension -eq '.log' | ForEach-Object FullName) + (Join-Path $Pasta 'CBS.log')
             $linhas = New-Object Collections.ArrayList
+            $data = New-Object Text.RegularExpressions.Regex '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),', 'Compiled'
+            $hora = $null
             foreach ($a in $arquivos) {
                 $fluxo = New-Object IO.FileStream $a, 'Open', 'Read', 'ReadWrite, Delete'
                 $leitor = New-Object IO.StreamReader $fluxo
                 try {
                     while ($null -ne ($l = $leitor.ReadLine())) {
-                        if ($l.IndexOf('[SR]') -lt 0 -or $l -notmatch '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),') { continue }
-                        $hora = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-                        if ($hora -ge $desde) { [void]$linhas.Add($l) }
+                        $m = $data.Match($l)
+                        if ($m.Success) { $hora = $m.Groups[1].Value }
+                        if ($l -notmatch $Padrao -or -not ($m.Success -or ($Continuacao -and $hora))) { continue }
+                        $quando = [datetime]::ParseExact($hora, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+                        if ($quando -ge $desde) { [void]$linhas.Add($l) }
                     }
                 } finally { $leitor.Dispose() }
             }
             $linhas
         } catch { Write-TLog "  não deu para ler o CBS.log ($($_.Exception.Message))" 'WARN' }
+    }
+
+    function Get-LinhasSr {
+        param([Parameter(Mandatory)][datetime]$Inicio, [string]$Pasta = "$env:windir\Logs\CBS")
+        Get-LinhasCbs -Inicio $Inicio -Pasta $Pasta -Padrao '\[SR\]'
+    }
+
+    # totais do resumo que o RestoreHealth grava no CBS.log
+    function Get-LinhasDism {
+        param([Parameter(Mandatory)][datetime]$Inicio, [string]$Pasta = "$env:windir\Logs\CBS")
+        Get-LinhasCbs -Inicio $Inicio -Pasta $Pasta -Padrao 'Total (Detected|Repaired) Corruption' -Continuacao
+    }
+
+    # 3010 = terminou e pede reinício. Com 0, o que ele achou e consertou está no resumo do CBS.log.
+    function Get-ResultadoDism($Codigo, [string[]]$Linhas) {
+        if ($null -eq $Codigo -or $Codigo -notin 0, 3010) { return New-ResultadoReparo $false "DISM terminou com código $Codigo" naoconsertou }
+        # vale o último resumo, e só completo
+        $achados = $null; $consertados = $null
+        foreach ($l in $Linhas) {
+            if ($l -match 'Total Detected Corruption:\s*(\d+)') { $achados = [int]$Matches[1]; $consertados = $null }
+            elseif ($l -match 'Total Repaired Corruption:\s*(\d+)') { $consertados = [int]$Matches[1] }
+        }
+        $sabe = $null -ne $achados -and $null -ne $consertados
+        $reinicie = if ($Codigo -eq 3010) { ' Reinicie o PC.' }
+        if ($sabe -and $consertados -lt $achados) {
+            New-ResultadoReparo $false "DISM não consertou tudo: $achados problema(s) achado(s), $consertados consertado(s).$reinicie" naoconsertou
+        }
+        elseif ($Codigo -eq 3010) { New-ResultadoReparo $true 'DISM terminou e pede para reiniciar o PC' consertou }
+        elseif (-not $sabe) { New-ResultadoReparo $true 'DISM terminou sem erro, mas não deu para confirmar se havia algo danificado' semconfirmar WARN }
+        elseif ($achados) { New-ResultadoReparo $true 'DISM consertou a imagem do Windows (reinicie o PC)' consertou }
+        else { New-ResultadoReparo $true 'A imagem do Windows está íntegra' intacto }
     }
 
     # nome do arquivo citado numa linha [SR], sem o caminho
@@ -2713,7 +2751,7 @@ $ReparoLibrary = {
             param($id, $fase, $etapa)
             if ($AoMudar) { try { $null = & $AoMudar $id $fase $etapa } catch { Write-Warning "AoMudar: $($_.Exception.Message)" } }
         }
-        $discoRuim = $false; $parado = $false; $reiniciar = $false; $avisoSaude = $false
+        $discoRuim = $false; $parado = $false; $reiniciar = $false; $avisoSaude = $false; $dismSemConfirmar = $false
 
         foreach ($id in $Global:EtapasReparo.Keys) {
             if (-not $discoRuim -and $Controle -and $Controle.Parar) { $parado = $true }
@@ -2739,6 +2777,14 @@ $ReparoLibrary = {
                     elseif ($r.Ok -and $r.Situacao -eq 'intacto') { $etapa.Estado = 'feito' }
                     else { $etapa.Estado = 'falhou' }
                     $etapa.Texto = if ($r.Mensagem) { $r.Mensagem } else { 'não deu para confirmar o resultado do SFC' }
+                }
+                elseif ($id -eq 'dism' -and $r.Ok) {
+                    $etapa.Texto = if ($r.Mensagem) { $r.Mensagem } else { 'Concluído' }
+                    if ($r.Situacao -eq 'consertou') { $etapa.Estado = 'consertou'; $reiniciar = $true }
+                    else {
+                        $etapa.Estado = 'feito'
+                        if ($r.Situacao -ne 'intacto') { $dismSemConfirmar = $true }
+                    }
                 }
                 elseif ($r.Ok) { $etapa.Estado = 'feito'; $etapa.Texto = 'Concluído' }
                 else { $etapa.Estado = 'falhou'; $etapa.Texto = if ($r.Mensagem) { $r.Mensagem } else { 'não terminou' } }
@@ -2767,6 +2813,10 @@ $ReparoLibrary = {
             } elseif ($reiniciar) {
                 $proximo += 'Reinicie o PC para terminar o conserto.'
                 'reiniciar'
+            } elseif ($dismSemConfirmar) {
+                # sem saber o que o DISM fez não dá para dizer "nada errado"
+                $proximo += 'Não deu para confirmar o resultado do DISM: veja o CBS.log ou rode o reparo de novo.'
+                'naoconsertou'
             } elseif ($consertou) { 'consertado' }
             else {
                 $proximo += 'Se o problema continuar, a causa é outra: veja memória, temperatura e drivers.'

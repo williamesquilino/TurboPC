@@ -318,6 +318,48 @@ Teste 'CBS.log: parte compactada ou leitura negada = nao deu para ler' {
     Igual 0 @(Get-LinhasSr -Inicio $inicio -Pasta (Join-Path $area 'semcbs')).Count
 }
 
+# ---- DISM
+function Resumo([int]$Detectado, [int]$Reparado) {
+    'Summary:', 'Operation: Detect and Repair ', "Total Detected Corruption:`t$Detectado", "`tCBS Manifest Corruption:`t$Detectado", "Total Repaired Corruption:`t$Reparado"
+}
+Teste 'dism: codigo diferente de 0 e de 3010 = falha' {
+    foreach ($c in 1, -2146498529, $null) { Verdade (-not (Get-ResultadoDism $c (Resumo 0 0)).Ok) }
+}
+Teste 'dism: 0 le o resumo do CBS.log' {
+    $r = Get-ResultadoDism 0 (Resumo 0 0); Verdade $r.Ok; Igual 'intacto' $r.Situacao
+    $r = Get-ResultadoDism 0 (Resumo 2 2); Verdade $r.Ok; Igual 'consertou' $r.Situacao
+    $r = Get-ResultadoDism 0 (Resumo 2 1); Igual $false $r.Ok; Igual 'naoconsertou' $r.Situacao
+    Igual 'intacto' (Get-ResultadoDism 0 ((Resumo 3 1) + (Resumo 0 0))).Situacao
+}
+Teste 'dism: 3010 pede reinicio, e nao diz que consertou o que ficou danificado' {
+    $r = Get-ResultadoDism 3010 $null
+    Verdade $r.Ok; Igual 'consertou' $r.Situacao; Verdade ($r.Mensagem -match 'reinici')
+    $r = Get-ResultadoDism 3010 (Resumo 2 1)
+    Igual $false $r.Ok; Igual 'naoconsertou' $r.Situacao; Verdade ($r.Mensagem -match 'reinici')
+}
+Teste 'dism: 0 sem resumo legivel = OK com aviso, sem afirmar nada' {
+    foreach ($l in $null, @(), @('Total Detected Corruption: 0'), ((Resumo 0 0) + 'Total Detected Corruption: 1')) {
+        Limpo
+        $r = Get-ResultadoDism 0 $l
+        Verdade $r.Ok
+        Igual 'semconfirmar' $r.Situacao
+        Write-ResultadoReparo $r
+        Igual 0 (LogOk)
+        Verdade ($r.Mensagem -match 'não deu para confirmar')
+    }
+}
+Teste 'CBS.log: resumo do DISM so desta execucao, com ou sem data na linha' {
+    $p = Pasta 'cbs5'
+    Set-Content "$p\CBS.log" @(
+        '2026-12-27 09:00:00, Info                  CBS    =================================', 'Total Detected Corruption: 9', 'Total Repaired Corruption: 0',
+        '2026-12-27 10:05:00, Info                  CBS    =================================', 'Checking System Update Readiness.', '',
+        'Total Detected Corruption: 2', 'Total Repaired Corruption: 2',
+        '2026-12-27 10:05:01, Info                  CBS    Total Detected Corruption: 2')
+    $l = @(Get-LinhasDism -Inicio $inicio -Pasta $p)
+    Igual 3 $l.Count
+    Verdade (-not ($l -match ': 9'))
+}
+
 # ---- sfc, rede, fila de impressão e som
 Teste 'sfc: codigo diferente de 0 nao registra sucesso' {
     Limpo
