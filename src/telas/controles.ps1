@@ -649,7 +649,7 @@ function Get-IconeDaVerificacao([string]$Nome) {
         internet = 'globe'; som = 'speaker_2'; impressora = 'print'
         atualizacoes = 'arrow_sync'; aparelhos = 'plug_connected'; protecao = 'shield'
         wmi = 'developer_board'; relogio = 'clock'; travando = 'dismiss_circle'; equipamento = 'developer_board'
-        lentidao = 'top_speed'; temperatura = 'temperature'
+        lentidao = 'top_speed'; temperatura = 'temperature'; bitlocker = 'shield'
     }
     if ($Nome -and $mapa.ContainsKey($Nome)) { "$($mapa[$Nome])_20_regular" } else { 'info_20_regular' }
 }

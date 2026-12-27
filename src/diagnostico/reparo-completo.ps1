@@ -24,6 +24,8 @@ $ReparoLibrary = {
             chkdsk = { Invoke-TTasks -Ids chkdsk -PassThru -Label 'Reparo completo: chkdsk' }
             dism   = { Invoke-TTasks -Ids dism -PassThru -Label 'Reparo completo: DISM' }
             sfc    = { Invoke-TTasks -Ids sfc -PassThru -Label 'Reparo completo: SFC' }
+            # não é etapa: só decide se o aviso da chave de recuperação entra no fim
+            bitlocker = { Get-EstadoBitLocker; Close-SessaoWmi }
         }
     }
 
@@ -113,6 +115,10 @@ $ReparoLibrary = {
                 'nadaerrado'
             }
         if ($avisoSaude) { $proximo += 'Não deu para conferir a saúde do disco: faça backup por garantia.' }
+        if ($Etapas.bitlocker) {
+            $bl = try { @(& $Etapas.bitlocker) | Select-Object -Last 1 } catch {}
+            if ($bl.Estado -eq 'ligado') { $proximo += $Global:AvisoBitLocker }
+        }
         @{ Resultado = $resultado; Etapas = @($feitas); Proximo = ($proximo -join ' ') }
     }
 }

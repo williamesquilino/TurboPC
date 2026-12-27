@@ -1,6 +1,7 @@
 ﻿# Testes do TurboPC, sem Pester. Uso: powershell -NoProfile -ExecutionPolicy Bypass -File testes\rodar.ps1
 # Carrega src\biblioteca e src\diagnostico na ordem do TurboPC.main.ps1 e roda todo testes\*.teste.ps1.
-# Sai com código 1 se algo falhar.
+# Sai com código 1 se algo falhar. -Arquivos <regex> roda só os arquivos com esse nome (para dividir em grupos ao mesmo tempo).
+param([string]$Arquivos = '.')
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path $PSScriptRoot -Parent
 $script:Total  = 0
@@ -59,7 +60,7 @@ try {
     }
 } catch { Fechar 'os dados das telas (src\dados)' $_ }
 
-foreach ($arquivo in Get-ChildItem $PSScriptRoot -Filter *.teste.ps1 | Sort-Object Name) {
+foreach ($arquivo in Get-ChildItem $PSScriptRoot -Filter *.teste.ps1 | Where-Object { $_.Name -match $Arquivos } | Sort-Object Name) {
     try { & { . $arquivo.FullName } } catch { Fechar $arquivo.Name $_ }
 }
 

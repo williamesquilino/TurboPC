@@ -49,7 +49,8 @@ $RelatorioLibrary = {
             $porCpu = @($m.Processos | Sort-Object { $_.Cpu } -Descending | Select-Object -First 10)
             $porMemoria = @($m.Processos | Sort-Object { $_.MemoriaMB } -Descending | Select-Object -First 5 | Where-Object { $porCpu -notcontains $_ })
             foreach ($p in $porCpu + $porMemoria) {
-                $nomeP = if ($p.Grupo) { "$($p.Nome) ($($p.Grupo))" } else { $p.Nome }
+                $extra = @(@($p.Servicos | Where-Object { $_ }) + @($p.Grupo | Where-Object { $_ })) -join ', '
+                $nomeP = if ($extra) { "$($p.Nome) ($extra)" } else { $p.Nome }
                 [void]$h.Append("<tr><td>$(ConvertTo-TextoHtml $nomeP)</td><td>$($p.Cpu)%</td><td>$($p.MemoriaMB) MB</td></tr>")
             }
             [void]$h.Append('</table>')
