@@ -20,6 +20,49 @@ $RelatorioLibrary = {
 
     function ConvertTo-TextoHtml($Valor) { [Net.WebUtility]::HtmlEncode((Remove-DadoPessoal "$Valor")) }
 
+    # causas com o que fazer, e os números medidos: servem ao técnico mesmo quando nenhuma causa aparece
+    function Get-HtmlLentidao([Collections.IDictionary]$Dados) {
+        $m = $Dados.Medicao
+        $h = New-Object Text.StringBuilder
+        foreach ($c in $Dados.Causas) {
+            $certeza = if ($c.Confianca -eq 'provavel') { 'provável' } else { 'possível' }
+            $passos = ($c.Sugestoes | ForEach-Object { "<div>$(ConvertTo-TextoHtml $_)</div>" }) -join ''
+            [void]$h.Append("<h2>O que fazer: $(ConvertTo-TextoHtml $c.Texto) ($certeza)</h2>$passos")
+        }
+        $n = { param($v, $u) if ($null -eq $v) { 'não medido' } else { "$v$u" } }
+        $linhas = [ordered]@{
+            'Processador'            = "média $(& $n $m.Cpu.Media '%'), pico $(& $n $m.Cpu.Pico '%')"
+            'Velocidade sob carga'   = if ($null -eq $m.Velocidade.SobCarga) { 'não medida (só com o processador acima de 50%)' } else { "$($m.Velocidade.SobCarga)% da base" }
+            'Drivers e interrupções' = "$(& $n $m.Cpu.Dpc '%') e $(& $n $m.Cpu.Interrupcao '%')"
+            'Resposta do disco'      = "leitura $(& $n $m.Disco.LeituraMs ' ms'), gravação $(& $n $m.Disco.GravacaoMs ' ms'), sustentada $(& $n $m.Disco.SustentadoMs ' ms')"
+            'Disco ocupado'          = & $n $m.Disco.Uso '%'
+            'Memória livre'          = "$(& $n $m.Memoria.LivreMB ' MB') de $(& $n $m.Memoria.TotalMB ' MB')"
+            'Erros de disco (7 dias)' = & $n $m.Eventos.Disco ''
+            'Avisos de processador limitado (7 dias)' = & $n $m.Eventos.LimiteCpu ''
+            'Antivírus ativos'       = & $n $m.Antivirus ''
+        }
+        [void]$h.Append("<h2>Medição de $($m.Segundos) segundos</h2><table>")
+        foreach ($k in $linhas.Keys) { [void]$h.Append("<tr><th>$(ConvertTo-TextoHtml $k)</th><td>$(ConvertTo-TextoHtml $linhas[$k])</td></tr>") }
+        [void]$h.Append('</table>')
+        if ($m.Processos) {
+            [void]$h.Append('<h2>Programas que mais pesaram</h2><table><tr><th>Programa</th><th>Processador</th><th>Memória</th></tr>')
+            $porCpu = @($m.Processos | Sort-Object { $_.Cpu } -Descending | Select-Object -First 10)
+            $porMemoria = @($m.Processos | Sort-Object { $_.MemoriaMB } -Descending | Select-Object -First 5 | Where-Object { $porCpu -notcontains $_ })
+            foreach ($p in $porCpu + $porMemoria) {
+                $nomeP = if ($p.Grupo) { "$($p.Nome) ($($p.Grupo))" } else { $p.Nome }
+                [void]$h.Append("<tr><td>$(ConvertTo-TextoHtml $nomeP)</td><td>$($p.Cpu)%</td><td>$($p.MemoriaMB) MB</td></tr>")
+            }
+            [void]$h.Append('</table>')
+        }
+        $mudancas = @($m.Mudancas | Where-Object { $_ } | Select-Object -First 15)
+        if ($mudancas.Count) {
+            [void]$h.Append('<h2>O que mudou nos últimos 7 dias</h2><table>')
+            foreach ($x in $mudancas) { [void]$h.Append("<tr><td>$($x.Data.ToString('dd/MM', [Globalization.CultureInfo]::InvariantCulture))</td><td>$(ConvertTo-TextoHtml $x.Tipo)</td><td>$(ConvertTo-TextoHtml $x.Nome)</td></tr>") }
+            [void]$h.Append('</table>')
+        }
+        $h.ToString()
+    }
+
     function New-RelatorioHtml {
         param([object[]]$Resultados, [object[]]$Antes, [object[]]$Correcoes,
               [Collections.IDictionary]$Reparo, [Collections.IDictionary]$Pc)
@@ -40,7 +83,10 @@ $RelatorioLibrary = {
                 $extra += "<div class='d'>Motivo: $(ConvertTo-TextoHtml $porque)</div>"
             }
             if ($r.Detalhe) { $extra += "<div class='d'>$((ConvertTo-TextoHtml $r.Detalhe) -replace '(&#13;)?(&#10;|\r?\n)', '<br>')</div>" }
-            "<li class='$($r.Estado)'><span class='e'>$($estados[$r.Estado])</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
+            # não achar a causa não é o mesmo que estar tudo certo
+            $rotulo = if ($r.Dados.SemCausa) { 'Sem resposta' } else { $estados[$r.Estado] }
+            $classe = if ($r.Dados.SemCausa) { 'naoverificado' } else { $r.Estado }
+            "<li class='$classe'><span class='e'>$rotulo</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
         }
 
         $corpo = New-Object Text.StringBuilder
@@ -55,6 +101,10 @@ $RelatorioLibrary = {
         }
         [void]$corpo.Append("<p class='resumo'>$(ConvertTo-TextoHtml $frase)</p>")
 
+        # quem pediu a medição quer ver a resposta primeiro
+        $lentidao = $Resultados | Where-Object { $_.Id -eq 'lentidao' -and $_.Dados.Medicao } | Select-Object -First 1
+        if ($lentidao) { [void]$corpo.Append("<h2>Por que está lento</h2><ul>$(& $item $lentidao)</ul>$(Get-HtmlLentidao $lentidao.Dados)") }
+
         if ($Pc.Count) {
             [void]$corpo.Append('<h2>Este computador</h2><table>')
             foreach ($k in $Pc.Keys) { [void]$corpo.Append("<tr><th>$(ConvertTo-TextoHtml $k)</th><td>$(ConvertTo-TextoHtml $Pc[$k])</td></tr>") }
@@ -64,7 +114,7 @@ $RelatorioLibrary = {
         foreach ($grupo in @(
             @('Problemas encontrados', @('urgente', 'atencao')), @('Não verificado', @('naoverificado')),
             @('Sem problema', @('certo')), @('Não se aplica', @('naoaplica')))) {
-            $lista = @($resumo.Ordenados | Where-Object { $grupo[1] -contains $_.Estado })
+            $lista = @($resumo.Ordenados | Where-Object { $grupo[1] -contains $_.Estado -and -not ($lentidao -and $_.Id -eq 'lentidao') })
             if ($lista.Count) { [void]$corpo.Append("<h2>$($grupo[0])</h2><ul>$(($lista | ForEach-Object { & $item $_ }) -join '')</ul>") }
         }
 

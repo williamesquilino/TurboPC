@@ -29,7 +29,7 @@ param(
 
 $AppName    = 'TurboPC'
 $AppAuthor  = 'William Silva Esquilino'
-$AppVersion = '1.10.2'
+$AppVersion = '1.11.0'
 
 # Quando compilado com ps2exe: um .exe com "Auto" no nome roda direto um modo (o nome do arquivo diz qual).
 $ExePath    = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
@@ -2377,8 +2377,9 @@ $DiagLibrary = {
                 $ma = $a.Mem[0]; $mb = $b.Mem[0]
                 if ($mb.AvailableMBytes) { $livre += [double]$mb.AvailableMBytes }
                 if ($mb.CommitLimit) { $comprometido += 100 * $mb.CommittedBytes / $mb.CommitLimit }
-                $segundos = ([double]$mb.Timestamp_PerfTime - [double]$ma.Timestamp_PerfTime) / $mb.Frequency_PerfTime
-                if ($segundos -gt 0) { $paginas += (Get-Volta $ma.PagesOutputPersec $mb.PagesOutputPersec) / $segundos }
+                # nome diferente de $Segundos: o PowerShell não distingue maiúsculas e apagaria o parâmetro
+                $passou = ([double]$mb.Timestamp_PerfTime - [double]$ma.Timestamp_PerfTime) / $mb.Frequency_PerfTime
+                if ($passou -gt 0) { $paginas += (Get-Volta $ma.PagesOutputPersec $mb.PagesOutputPersec) / $passou }
             }
             foreach ($d in $b.Discos) {
                 $x = $a.Discos | Where-Object { $_.Name -eq $d.Name }
@@ -2472,7 +2473,7 @@ $DiagLibrary = {
         $detalhe = @($causas | ForEach-Object { "$($_.Texto) ($(if ($_.Confianca -eq 'provavel') { 'provável' } else { 'possível' })): $($_.Provas -join '; ')" })
         if ($faltou.Count) { $detalhe += "Não medido: $($faltou -join ', ')" }
         $dados = @{ Causas = $causas; Medicao = $d; SemCausa = -not $causas.Count }
-        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Detalhe ($detalhe -join "`n") -Dados $dados }
+        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Detalhe ((@('Se ele não estava lento agora, meça de novo na hora em que estiver') + $detalhe) -join "`n") -Dados $dados }
         $primeira = $causas[0]
         $estado = if ($primeira.Id -eq 'disco' -and $primeira.Confianca -eq 'provavel') { 'urgente' } else { 'atencao' }
         $texto = if ($primeira.Confianca -eq 'provavel') { $primeira.Texto } else { "Pode ser: $($primeira.Texto)" }
@@ -2480,6 +2481,11 @@ $DiagLibrary = {
     }
 
     # ---------------- temperatura (sem driver: o processador fica de fora)
+    # uma linha por placa; conforme o driver vem "72" ou "71.30", sempre com ponto
+    function ConvertFrom-TemperaturaNvidia([string]$Saida) {
+        ($Saida -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+(\.\d+)?$' } |
+            ForEach-Object { [int][math]::Round([double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture)) } | Measure-Object -Maximum).Maximum
+    }
     function Get-TemperaturaNvidia {
         $exe = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if (-not $exe) { return }
@@ -2488,7 +2494,7 @@ $DiagLibrary = {
         $p = [Diagnostics.Process]::Start($info)
         try {
             if (-not $p.WaitForExit(3000)) { $p.Kill(); return }
-            ($p.StandardOutput.ReadToEnd() -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ } | Measure-Object -Maximum).Maximum
+            ConvertFrom-TemperaturaNvidia $p.StandardOutput.ReadToEnd()
         } finally { $p.Dispose() }
     }
 
@@ -2849,6 +2855,49 @@ $RelatorioLibrary = {
 
     function ConvertTo-TextoHtml($Valor) { [Net.WebUtility]::HtmlEncode((Remove-DadoPessoal "$Valor")) }
 
+    # causas com o que fazer, e os números medidos: servem ao técnico mesmo quando nenhuma causa aparece
+    function Get-HtmlLentidao([Collections.IDictionary]$Dados) {
+        $m = $Dados.Medicao
+        $h = New-Object Text.StringBuilder
+        foreach ($c in $Dados.Causas) {
+            $certeza = if ($c.Confianca -eq 'provavel') { 'provável' } else { 'possível' }
+            $passos = ($c.Sugestoes | ForEach-Object { "<div>$(ConvertTo-TextoHtml $_)</div>" }) -join ''
+            [void]$h.Append("<h2>O que fazer: $(ConvertTo-TextoHtml $c.Texto) ($certeza)</h2>$passos")
+        }
+        $n = { param($v, $u) if ($null -eq $v) { 'não medido' } else { "$v$u" } }
+        $linhas = [ordered]@{
+            'Processador'            = "média $(& $n $m.Cpu.Media '%'), pico $(& $n $m.Cpu.Pico '%')"
+            'Velocidade sob carga'   = if ($null -eq $m.Velocidade.SobCarga) { 'não medida (só com o processador acima de 50%)' } else { "$($m.Velocidade.SobCarga)% da base" }
+            'Drivers e interrupções' = "$(& $n $m.Cpu.Dpc '%') e $(& $n $m.Cpu.Interrupcao '%')"
+            'Resposta do disco'      = "leitura $(& $n $m.Disco.LeituraMs ' ms'), gravação $(& $n $m.Disco.GravacaoMs ' ms'), sustentada $(& $n $m.Disco.SustentadoMs ' ms')"
+            'Disco ocupado'          = & $n $m.Disco.Uso '%'
+            'Memória livre'          = "$(& $n $m.Memoria.LivreMB ' MB') de $(& $n $m.Memoria.TotalMB ' MB')"
+            'Erros de disco (7 dias)' = & $n $m.Eventos.Disco ''
+            'Avisos de processador limitado (7 dias)' = & $n $m.Eventos.LimiteCpu ''
+            'Antivírus ativos'       = & $n $m.Antivirus ''
+        }
+        [void]$h.Append("<h2>Medição de $($m.Segundos) segundos</h2><table>")
+        foreach ($k in $linhas.Keys) { [void]$h.Append("<tr><th>$(ConvertTo-TextoHtml $k)</th><td>$(ConvertTo-TextoHtml $linhas[$k])</td></tr>") }
+        [void]$h.Append('</table>')
+        if ($m.Processos) {
+            [void]$h.Append('<h2>Programas que mais pesaram</h2><table><tr><th>Programa</th><th>Processador</th><th>Memória</th></tr>')
+            $porCpu = @($m.Processos | Sort-Object { $_.Cpu } -Descending | Select-Object -First 10)
+            $porMemoria = @($m.Processos | Sort-Object { $_.MemoriaMB } -Descending | Select-Object -First 5 | Where-Object { $porCpu -notcontains $_ })
+            foreach ($p in $porCpu + $porMemoria) {
+                $nomeP = if ($p.Grupo) { "$($p.Nome) ($($p.Grupo))" } else { $p.Nome }
+                [void]$h.Append("<tr><td>$(ConvertTo-TextoHtml $nomeP)</td><td>$($p.Cpu)%</td><td>$($p.MemoriaMB) MB</td></tr>")
+            }
+            [void]$h.Append('</table>')
+        }
+        $mudancas = @($m.Mudancas | Where-Object { $_ } | Select-Object -First 15)
+        if ($mudancas.Count) {
+            [void]$h.Append('<h2>O que mudou nos últimos 7 dias</h2><table>')
+            foreach ($x in $mudancas) { [void]$h.Append("<tr><td>$($x.Data.ToString('dd/MM', [Globalization.CultureInfo]::InvariantCulture))</td><td>$(ConvertTo-TextoHtml $x.Tipo)</td><td>$(ConvertTo-TextoHtml $x.Nome)</td></tr>") }
+            [void]$h.Append('</table>')
+        }
+        $h.ToString()
+    }
+
     function New-RelatorioHtml {
         param([object[]]$Resultados, [object[]]$Antes, [object[]]$Correcoes,
               [Collections.IDictionary]$Reparo, [Collections.IDictionary]$Pc)
@@ -2869,7 +2918,10 @@ $RelatorioLibrary = {
                 $extra += "<div class='d'>Motivo: $(ConvertTo-TextoHtml $porque)</div>"
             }
             if ($r.Detalhe) { $extra += "<div class='d'>$((ConvertTo-TextoHtml $r.Detalhe) -replace '(&#13;)?(&#10;|\r?\n)', '<br>')</div>" }
-            "<li class='$($r.Estado)'><span class='e'>$($estados[$r.Estado])</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
+            # não achar a causa não é o mesmo que estar tudo certo
+            $rotulo = if ($r.Dados.SemCausa) { 'Sem resposta' } else { $estados[$r.Estado] }
+            $classe = if ($r.Dados.SemCausa) { 'naoverificado' } else { $r.Estado }
+            "<li class='$classe'><span class='e'>$rotulo</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
         }
 
         $corpo = New-Object Text.StringBuilder
@@ -2884,6 +2936,10 @@ $RelatorioLibrary = {
         }
         [void]$corpo.Append("<p class='resumo'>$(ConvertTo-TextoHtml $frase)</p>")
 
+        # quem pediu a medição quer ver a resposta primeiro
+        $lentidao = $Resultados | Where-Object { $_.Id -eq 'lentidao' -and $_.Dados.Medicao } | Select-Object -First 1
+        if ($lentidao) { [void]$corpo.Append("<h2>Por que está lento</h2><ul>$(& $item $lentidao)</ul>$(Get-HtmlLentidao $lentidao.Dados)") }
+
         if ($Pc.Count) {
             [void]$corpo.Append('<h2>Este computador</h2><table>')
             foreach ($k in $Pc.Keys) { [void]$corpo.Append("<tr><th>$(ConvertTo-TextoHtml $k)</th><td>$(ConvertTo-TextoHtml $Pc[$k])</td></tr>") }
@@ -2893,7 +2949,7 @@ $RelatorioLibrary = {
         foreach ($grupo in @(
             @('Problemas encontrados', @('urgente', 'atencao')), @('Não verificado', @('naoverificado')),
             @('Sem problema', @('certo')), @('Não se aplica', @('naoaplica')))) {
-            $lista = @($resumo.Ordenados | Where-Object { $grupo[1] -contains $_.Estado })
+            $lista = @($resumo.Ordenados | Where-Object { $grupo[1] -contains $_.Estado -and -not ($lentidao -and $_.Id -eq 'lentidao') })
             if ($lista.Count) { [void]$corpo.Append("<h2>$($grupo[0])</h2><ul>$(($lista | ForEach-Object { & $item $_ }) -join '')</ul>") }
         }
 
@@ -3360,6 +3416,18 @@ $Xaml = @'
                 </StackPanel>
               </Border>
             </Grid>
+
+            <Border Background="#171B24" BorderBrush="#232836" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,4,0,12">
+              <DockPanel>
+                <Button x:Name="BtnSlow" DockPanel.Dock="Right" Style="{StaticResource Btn}" VerticalAlignment="Center" Padding="18,11" Margin="16,0,0,0">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="15" Margin="0,1,9,0"/><TextBlock Text="Descobrir"/></StackPanel>
+                </Button>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Por que o PC está lento?" FontSize="15" FontWeight="SemiBold" Foreground="#F4F5F9"/>
+                  <TextBlock x:Name="SlowInfo" Text="Mede disco, processador, memória e programas por 1 minuto e abre um relatório com a causa mais provável. Não muda nada no PC." FontSize="12.5" Foreground="#8A91A3" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
 
             <StackPanel Orientation="Horizontal" Margin="2,4,0,4"><TextBlock Text="&#xE945;" Style="{StaticResource SectionIcon}"/><TextBlock Text="Modos de otimização" Style="{StaticResource Section}"/></StackPanel>
             <TextBlock Text="Escolha um. Antes de aplicar, você vê em palavras simples o que vai acontecer." Style="{StaticResource Sub}" Margin="2,0,0,12"/>
@@ -3960,6 +4028,12 @@ $sync = [hashtable]::Synchronized(@{
     FpsStatus = ''
     FpsResult = $null
     FpsError = $null
+    SlowBusy = $false
+    SlowDone = $false
+    SlowStatus = ''
+    SlowText = $null
+    SlowHtml = $null
+    SlowError = $null
     UpdateBusy = $false
     UpdateDone = $false
     UpdateInfo = $null
@@ -6249,6 +6323,58 @@ function Render-FpsResult($r, $hist) {
     $ui.FpsInfo.Text = "Medido em $(([datetime]$r.Date).ToString("dd/MM 'às' HH:mm")): $($r.Frames) quadros em $($r.Seconds) s."
 }
 
+# ---------------------------------------------------------------- por que o PC está lento (só leitura)
+$slowWorker = {
+    param($sync, $Motor, $Relatorio, $Versao)
+    try {
+        $AppVersion = $Versao
+        . ([scriptblock]::Create($Motor))
+        . ([scriptblock]::Create($Relatorio))
+        # a medição roda sozinha, para as outras verificações não pesarem no resultado
+        $sync.SlowStatus = 'Medindo por 1 minuto. Use o PC normalmente, do jeito que ele fica lento...'
+        $lentidao = @(Invoke-Verificacoes -Ids lentidao -LimiteGeral 150)
+        $sync.SlowStatus = 'Conferindo disco, desligamentos, internet, atualizações e proteção...'
+        $resto = @(Invoke-Verificacoes)
+        $todos = $lentidao + $resto
+        $sync.SlowHtml = New-RelatorioHtml -Resultados $todos -Pc (Get-PcRelatorio)
+        $graves = @($resto | Where-Object { $_.Estado -eq 'urgente' })
+        $sync.SlowText = "$($lentidao[0].Texto).$(if ($graves.Count) { " Também achamos: $(($graves | ForEach-Object { $_.Texto }) -join '; ')." }) Os detalhes estão no relatório."
+    } catch { $sync.SlowError = $_.Exception.Message }
+    finally { $sync.SlowDone = $true }
+}
+
+function Start-SlowTest {
+    if ($sync.SlowBusy) { return }
+    $sync.SlowBusy = $true; $sync.SlowDone = $false; $sync.SlowHtml = $null; $sync.SlowText = $null; $sync.SlowError = $null; $sync.SlowStatus = 'Preparando...'
+    $ui.BtnSlow.IsEnabled = $false
+    $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+    $ps = [powershell]::Create(); $ps.Runspace = $rs
+    [void]$ps.AddScript($slowWorker.ToString()).AddArgument($sync).AddArgument($DiagLibrary.ToString()).AddArgument($RelatorioLibrary.ToString()).AddArgument($AppVersion)
+    $script:slowJob = @{ PS = $ps; H = $ps.BeginInvoke() }
+}
+
+function Complete-SlowTest {
+    $sync.SlowBusy = $false
+    try { [void]$script:slowJob.PS.EndInvoke($script:slowJob.H); $script:slowJob.PS.Runspace.Dispose(); $script:slowJob.PS.Dispose() } catch {}
+    $ui.BtnSlow.IsEnabled = $true
+    $ui.StatusText.Text = 'Pronto.'
+    if ($sync.SlowError -or -not $sync.SlowHtml) {
+        $ui.SlowInfo.Text = "Não deu para medir: $($sync.SlowError)"
+        return
+    }
+    $ui.SlowInfo.Text = $sync.SlowText
+    Write-TLog "Por que está lento: $($sync.SlowText)" 'OK'
+    $nome = 'Lentidao_TurboPC_{0}.html' -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss')
+    $pasta = Join-Path $env:ProgramData 'TurboPC\relatorios'
+    try {
+        New-Item -ItemType Directory -Path $pasta -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $pasta $nome), $sync.SlowHtml, (New-Object Text.UTF8Encoding $true))
+        $arquivo = Join-Path (Get-UserDesktop) $nome
+        try { [IO.File]::WriteAllText($arquivo, $sync.SlowHtml, (New-Object Text.UTF8Encoding $true)) } catch { $arquivo = Join-Path $pasta $nome }
+        Start-Process $arquivo
+    } catch { $ui.SlowInfo.Text = "$($sync.SlowText) Não deu para salvar o relatório: $($_.Exception.Message)" }
+}
+
 # ---------------------------------------------------------------- instalar programas (winget / Chocolatey)
 # Categoria ; Nome ; ID no winget ; pacote no Chocolatey ; como aparece em Programas instalados (regex) ; descrição
 $AppCatalog = @'
@@ -6855,6 +6981,10 @@ $timer.Add_Tick({
         $ui.FpsInfo.Text = $sync.FpsStatus; $ui.StatusText.Text = $sync.FpsStatus
         if ($sync.FpsDone) { Complete-FpsTest }
     }
+    if ($sync.SlowBusy) {
+        $ui.SlowInfo.Text = $sync.SlowStatus; $ui.StatusText.Text = $sync.SlowStatus
+        if ($sync.SlowDone) { Complete-SlowTest }
+    }
     if ($sync.DiskBusy) {
         if ($script:DiskMode -eq 'full') { $ui.SpaceStatus.Text = $sync.DiskStatus; $ui.SpaceProgress.Value = $sync.DiskProgress }
         if ($sync.DiskDone) { Complete-DiskScan }
@@ -6884,6 +7014,7 @@ $ui.BtnOpenLogs.Add_Click({ Start-Process explorer.exe $LogDir })
 $ui.BtnUndo.Add_Click({ $ui.Tabs.SelectedItem = $ui.TabLog })
 $ui.BtnUsage.Add_Click({ Initialize-Usage -Ask })
 $ui.BtnFps.Add_Click({ Start-FpsTest })
+$ui.BtnSlow.Add_Click({ Start-SlowTest })
 # espaço em disco
 $ui.BtnSpaceScan.Add_Click({ Start-DiskScan $script:SpaceDrive $null })
 $ui.BtnFreeSafe.Add_Click({ if ($script:SafeJunkIds) { Start-Run @($script:SafeJunkIds) ([bool]$ui.ChkRestore.IsChecked) 'tasks' 'Liberar espaço'; $script:SpaceStale = $true } })

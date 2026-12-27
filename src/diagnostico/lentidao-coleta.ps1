@@ -222,8 +222,9 @@
                 $ma = $a.Mem[0]; $mb = $b.Mem[0]
                 if ($mb.AvailableMBytes) { $livre += [double]$mb.AvailableMBytes }
                 if ($mb.CommitLimit) { $comprometido += 100 * $mb.CommittedBytes / $mb.CommitLimit }
-                $segundos = ([double]$mb.Timestamp_PerfTime - [double]$ma.Timestamp_PerfTime) / $mb.Frequency_PerfTime
-                if ($segundos -gt 0) { $paginas += (Get-Volta $ma.PagesOutputPersec $mb.PagesOutputPersec) / $segundos }
+                # nome diferente de $Segundos: o PowerShell não distingue maiúsculas e apagaria o parâmetro
+                $passou = ([double]$mb.Timestamp_PerfTime - [double]$ma.Timestamp_PerfTime) / $mb.Frequency_PerfTime
+                if ($passou -gt 0) { $paginas += (Get-Volta $ma.PagesOutputPersec $mb.PagesOutputPersec) / $passou }
             }
             foreach ($d in $b.Discos) {
                 $x = $a.Discos | Where-Object { $_.Name -eq $d.Name }
@@ -317,7 +318,7 @@
         $detalhe = @($causas | ForEach-Object { "$($_.Texto) ($(if ($_.Confianca -eq 'provavel') { 'provável' } else { 'possível' })): $($_.Provas -join '; ')" })
         if ($faltou.Count) { $detalhe += "Não medido: $($faltou -join ', ')" }
         $dados = @{ Causas = $causas; Medicao = $d; SemCausa = -not $causas.Count }
-        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Detalhe ($detalhe -join "`n") -Dados $dados }
+        if (-not $causas.Count) { return New-Resultado -Id lentidao -Estado certo -Texto 'Não achamos a causa' -Detalhe ((@('Se ele não estava lento agora, meça de novo na hora em que estiver') + $detalhe) -join "`n") -Dados $dados }
         $primeira = $causas[0]
         $estado = if ($primeira.Id -eq 'disco' -and $primeira.Confianca -eq 'provavel') { 'urgente' } else { 'atencao' }
         $texto = if ($primeira.Confianca -eq 'provavel') { $primeira.Texto } else { "Pode ser: $($primeira.Texto)" }
@@ -325,6 +326,11 @@
     }
 
     # ---------------- temperatura (sem driver: o processador fica de fora)
+    # uma linha por placa; conforme o driver vem "72" ou "71.30", sempre com ponto
+    function ConvertFrom-TemperaturaNvidia([string]$Saida) {
+        ($Saida -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+(\.\d+)?$' } |
+            ForEach-Object { [int][math]::Round([double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture)) } | Measure-Object -Maximum).Maximum
+    }
     function Get-TemperaturaNvidia {
         $exe = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if (-not $exe) { return }
@@ -333,7 +339,7 @@
         $p = [Diagnostics.Process]::Start($info)
         try {
             if (-not $p.WaitForExit(3000)) { $p.Kill(); return }
-            ($p.StandardOutput.ReadToEnd() -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ } | Measure-Object -Maximum).Maximum
+            ConvertFrom-TemperaturaNvidia $p.StandardOutput.ReadToEnd()
         } finally { $p.Dispose() }
     }
 

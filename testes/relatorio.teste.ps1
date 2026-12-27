@@ -58,3 +58,13 @@ Teste 'antes e depois, correcoes e reparo completo aparecem' {
 Teste 'usa o nome da verificacao' {
     Verdade ((Ler (New-RelatorioHtml -Resultados @((Res espaco certo)))) -match 'Espaço em disco')
 }
+Teste 'lentidao: causa, o que fazer e numeros no topo, codificados' {
+    $m = @{ Segundos = 60; Cpu = @{ Media = 45; Pico = 80; Dpc = 1; Interrupcao = 1 }; Velocidade = @{}; Disco = @{ LeituraMs = 70; GravacaoMs = 50; SustentadoMs = 60; Uso = 5 }
+        Memoria = @{ TotalMB = 8000; LivreMB = 3000 }; Eventos = @{ Disco = 0 }; Processos = @(@{ Nome = '<b>x'; Cpu = 5; MemoriaMB = 10 }); Mudancas = @() }
+    $r = ($Global:Verificacoes | Where-Object { $_.Id -eq 'lentidao' }).Avaliar.Invoke($m)[-1]
+    $bruto = New-RelatorioHtml -Resultados @($r, (Res espaco certo))
+    Verdade ($bruto.Contains('&lt;b&gt;x') -and -not $bruto.Contains('<b>x'))
+    $h = Ler $bruto
+    foreach ($t in 'O disco está demorando a responder', 'O que fazer', 'sustentada 60 ms', 'não medida') { if ($h -notmatch [regex]::Escape($t)) { throw "faltou '$t'" } }
+    Verdade ($h.IndexOf('O que fazer') -lt $h.IndexOf('Espaço em disco'))
+}

@@ -224,3 +224,11 @@ Teste 'mudanca: driver temporario de medidor nao conta e servico nao vira manche
     $c = Causas @{ 'Cpu.Media' = 45; Mudancas = @(@{ Data = (Get-Date); Tipo = 'serviço'; Nome = 'ajudante' }, @{ Data = (Ontem); Tipo = 'programa'; Nome = 'Editor' }) }
     Verdade ($c[0].Texto -match 'Editor')
 }
+
+Teste 'temperatura NVIDIA: inteiro, decimal, duas placas e texto de erro' {
+    Igual 72 (ConvertFrom-TemperaturaNvidia "72`r`n")
+    Igual 71 (ConvertFrom-TemperaturaNvidia "71.30`r`n")
+    Igual 80 (ConvertFrom-TemperaturaNvidia "65`n80.2`n")
+    Verdade ($null -eq (ConvertFrom-TemperaturaNvidia '[N/A]'))
+}
+Teste 'medicao informa os segundos pedidos' { Igual 4 (Get-Medicao -Segundos 4 -Intervalo 2).Segundos }

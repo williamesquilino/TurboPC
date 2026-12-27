@@ -42,6 +42,10 @@ Acima dos modos o app mostra o que encontrou: **PC de mesa ou notebook**, disco,
 - **PC de mesa**: os modos colocam o plano em Alto Desempenho.
 - O diagnóstico avisa quando o plano não combina com o PC (notebook na bateria em Alto Desempenho, PC de mesa em Economia de energia).
 
+## Por que o PC está lento
+
+No Painel, clique em **Descobrir** e use o PC normalmente por 1 minuto. O TurboPC mede disco, processador, memória e programas, relaciona os sinais e abre um relatório com a causa mais provável, o que fazer e os números medidos. Não muda nada no PC.
+
 ## Teste de FPS
 
 No Painel, o cartão **Teste de FPS** mede o FPS de um jogo em 30 segundos, para ter certeza de que a otimização ajudou (e nunca atrapalhou):

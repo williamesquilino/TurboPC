@@ -39,6 +39,7 @@
 #include interface/espaco-analise.ps1
 #include interface/espaco-tela.ps1
 #include interface/fps.ps1
+#include interface/lentidao.ps1
 #include interface/programas.ps1
 #include interface/execucao.ps1
 #include interface/revisao.ps1

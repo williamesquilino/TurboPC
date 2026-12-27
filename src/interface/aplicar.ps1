@@ -63,6 +63,10 @@ $timer.Add_Tick({
         $ui.FpsInfo.Text = $sync.FpsStatus; $ui.StatusText.Text = $sync.FpsStatus
         if ($sync.FpsDone) { Complete-FpsTest }
     }
+    if ($sync.SlowBusy) {
+        $ui.SlowInfo.Text = $sync.SlowStatus; $ui.StatusText.Text = $sync.SlowStatus
+        if ($sync.SlowDone) { Complete-SlowTest }
+    }
     if ($sync.DiskBusy) {
         if ($script:DiskMode -eq 'full') { $ui.SpaceStatus.Text = $sync.DiskStatus; $ui.SpaceProgress.Value = $sync.DiskProgress }
         if ($sync.DiskDone) { Complete-DiskScan }
