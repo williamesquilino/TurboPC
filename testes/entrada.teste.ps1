@@ -126,3 +126,19 @@ Teste 'teste real: recusa rodar fora do GitHub Actions' {
         }
     } finally { $env:GITHUB_ACTIONS = $antes }
 }
+
+Teste 'atualização: troca que falha no meio devolve o .exe antigo' {
+    $texto = [IO.File]::ReadAllText((Join-Path $raiz 'src\interface\atualizacao.ps1'), [Text.Encoding]::UTF8)
+    . ([scriptblock]::Create($texto))
+    $pasta = Join-Path ([IO.Path]::GetTempPath()) "tpc-troca-$PID"
+    $null = New-Item -ItemType Directory -Path $pasta -Force
+    try {
+        [IO.File]::WriteAllText("$pasta\TurboPC.exe", 'antigo')
+        # o arquivo novo some antes da troca: a segunda renomeação falha
+        $info = @{ Assets = @([pscustomobject]@{ Name = 'TurboPC.exe'; Url = 'x'; Digest = '' }) }
+        $r = Update-Executaveis $info @(Get-Item "$pasta\TurboPC.exe") -Baixar { param($url, $destino) }
+        Igual $false $r.Ok
+        Verdade $r.Texto
+        Igual 'antigo' ([IO.File]::ReadAllText("$pasta\TurboPC.exe"))
+    } finally { Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}

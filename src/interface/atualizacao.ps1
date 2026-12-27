@@ -51,8 +51,13 @@ function Update-Executaveis {
         }
         @{ Ok = $true; Trocados = $done.Count }
     } catch {
+        $motivo = $_.Exception.Message
+        # parou no meio da troca: o antigo volta para o lugar
+        foreach ($t in $done) {
+            if (-not (Test-Path -LiteralPath $t.FullName) -and (Test-Path -LiteralPath "$($t.FullName).old")) { Rename-Item -LiteralPath "$($t.FullName).old" -NewName $t.Name -ErrorAction SilentlyContinue }
+        }
         foreach ($t in $Alvos) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
-        @{ Ok = $false; Texto = $_.Exception.Message }
+        @{ Ok = $false; Texto = $motivo }
     }
 }
 

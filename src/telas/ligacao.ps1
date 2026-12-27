@@ -20,6 +20,16 @@ function Initialize-Ligacao {
     $Ligacao.Feitas = New-Object Collections.ArrayList
     # das outras telas: o que já foi lido, as leituras em curso e o passo de quem demora
     $Ligacao.Lido = @{}; $Ligacao.Lendo = @{}; $Ligacao.Passo = @{}; $Ligacao.Legenda = @{}
+    $Ligacao.Config = $Global:ArquivoConfig
+    $Ligacao.MedidorFps = $fpsWorker
+    $Ligacao.EsperaBitLocker = 8
+    $Ligacao.Instalador = $appWorker
+    $Ligacao.Aba = 0
+    $Ligacao.Procurador = $updateWorker
+    # só quando é o .exe há arquivo para trocar (não depende do cabeçalho da 1.x)
+    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $Ligacao.Exe = if ($exe -notmatch '\\(powershell|pwsh|powershell_ise)\.exe$') { $exe }
+    $Ligacao.PastaLeitor = $Global:PastaLeitor
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -90,6 +100,12 @@ function Open-Trabalho($T) {
 
 function Test-Ocupado { [bool]($Ligacao.Trabalho -or $Ligacao.Fila.Count) }
 
+# falha nossa vai para o registro: no .exe sem console, um aviso do PowerShell viraria caixa de mensagem
+function Write-Falha([string]$Texto) {
+    Write-Debug $Texto
+    if ($Ligacao.Log) { try { Add-Content -LiteralPath $Ligacao.Log -Value "[$(Get-Date -Format 'HH:mm:ss')] ERRO $Texto" -Encoding UTF8 } catch {} }
+}
+
 # chamado pelo relógio, na thread da janela
 function Step-Trabalhos {
     foreach ($t in @($Ligacao.Trabalho) + @($Ligacao.Soltos)) {
@@ -101,16 +117,16 @@ function Step-Trabalhos {
             if ($recado.ContainsKey('Fim')) { $t.Fim = $recado.Fim }
             elseif ($recado.ContainsKey('Erro')) { $t.Erro = $recado.Erro }
             else {
-                try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Warning "recado de $($t.Tipo): $($_.Exception.Message)" }
+                try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Falha "recado de $($t.Tipo): $($_.Exception.Message)" }
             }
         }
-        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Warning "passo de $($t.Tipo): $($_.Exception.Message)" }
+        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Falha "passo de $($t.Tipo): $($_.Exception.Message)" }
         if (-not $terminou) {
             # leitura presa no Windows não dá para interromper: larga a thread e diz que não respondeu
             if ($t.Limite -and $Ligacao.Soltos.Contains($t) -and ((Get-Date) - $t.Inicio).TotalSeconds -gt $t.Limite) {
                 $Ligacao.Soltos.Remove($t)
                 [void]$t.Ps.BeginStop($null, $null)
-                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Falha "fim de $($t.Tipo): $($_.Exception.Message)" }
             }
             continue
         }
@@ -125,7 +141,7 @@ function Step-Trabalhos {
                 Open-Trabalho $Ligacao.Trabalho
             }
         }
-        try { if ($t.AoFim) { & $t.AoFim $t $fim $erro } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+        try { if ($t.AoFim) { & $t.AoFim $t $fim $erro } } catch { Write-Falha "fim de $($t.Tipo): $($_.Exception.Message)" }
         # quem esperava a vez e tem tela de andamento aparece agora
         if ($t.Tipo -ne 'leitura' -and $Ligacao.Trabalho.Tipo -in 'verificar', 'reparo') { Update-Tela }
     }
@@ -305,9 +321,18 @@ function Start-FerramentaReal($Item, $Botao) {
 
 function Confirm-ReparoReal {
     if (-not $Ligacao.Admin) { Show-Aviso 'Precisa abrir o TurboPC como administrador' 'Sem isso o reparo completo não roda.'; return }
-    Show-Confirmacao -Titulo 'Reparo completo?' -Acao 'Começar' -AoConfirmar { Start-ReparoReal } -Texto (
-        'Pode levar mais de 1 hora. Deixe o PC na tomada. Dá para parar entre uma etapa e outra. ' +
-        'Conserta arquivos do Windows danificados; não promete deixar o PC mais rápido.')
+    # o aviso do BitLocker vem antes de começar; sem resposta em poucos segundos, segue sem ele
+    if ($Ligacao.PerguntandoBitLocker) { return }
+    $Ligacao.PerguntandoBitLocker = $true
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite $Ligacao.EsperaBitLocker -Corpo { @{ Estado = (Get-EstadoBitLocker).Estado; Aviso = $Global:AvisoBitLocker } } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.PerguntandoBitLocker = $false
+        if ($App.Confirmacao) { return }
+        $texto = 'Pode levar mais de 1 hora. Deixe o PC na tomada. Dá para parar entre uma etapa e outra. ' +
+            'Conserta arquivos do Windows danificados; não promete deixar o PC mais rápido.'
+        if ($fim.Estado -eq 'ligado') { $texto += "`n`n$($fim.Aviso)" }
+        Show-Confirmacao -Titulo 'Reparo completo?' -Acao 'Começar' -AoConfirmar { Start-ReparoReal } -Texto $texto
+    }
 }
 
 function Start-ReparoReal {
@@ -483,7 +508,7 @@ function Start-InicializacaoReal($Item, [bool]$Ligar, $Chave) {
         $c.Item.Ligado = $fim.Ligado
         $c.Chave.IsChecked = $fim.Ligado; $c.Chave.IsEnabled = $true
         # a mesma lista aparece em Programas: os dois guardam o mesmo estado
-        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Programas.Inicializacao)) {
+        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Lido.programas.Inicializacao)) {
             if ($i -and $i.Nome -eq $c.Item.Nome -and $i.Escopo -eq $c.Item.Escopo) { $i.Ligado = $fim.Ligado }
         }
         if ($c.Visita -ne $App.Visita) { Update-Tela }
@@ -565,14 +590,26 @@ function Register-TelasReais {
     Register-Tela -Id inicio -Nome 'Início' -Icone home -Construir { New-TelaInicio -Dados (Get-DadosDoInicio) }
     Register-Tela -Id reparar -Nome 'Reparar' -Icone wrench -Construir { New-VistaDoReparar }
     Register-Tela -Id limpar -Nome 'Limpar' -Icone broom -Construir { New-VistaDoLimpar }
+    Register-Tela -Id desempenho -Nome 'Desempenho' -Icone top_speed -Construir { New-VistaDoDesempenho }
+    Register-Tela -Id jogos -Nome 'Jogos' -Icone games -Construir { New-VistaDosJogos }
+    Register-Tela -Id windows -Nome 'Windows' -Icone window -Construir { New-VistaDoWindows }
+    Register-Tela -Id programas -Nome 'Programas' -Icone apps -Construir { New-VistaDosProgramas }
+    Register-Tela -Id historico -Nome 'Histórico' -Icone history -Construir { New-VistaDoHistorico }
+    Register-Tela -Id config -Nome 'Configurações' -Icone settings -Construir { New-VistaDaConfig }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo
 function Connect-Janela($Janela) {
-    $Janela.add_ContentRendered({ Start-LeituraInicial; Start-Medidas })
+    $Janela.add_ContentRendered({
+        Start-LeituraInicial; Start-Medidas
+        if ($Ligacao.Exe) {
+            Remove-Item -Path (Join-Path (Split-Path $Ligacao.Exe) 'TurboPC*.exe.old') -Force -ErrorAction SilentlyContinue
+            Start-ProcuraDeAtualizacao -AoAbrir
+        }
+    })
     $Janela.add_Closing({
         param($s, $e)
-        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto' -and -not $Ligacao.Fechar) {
+        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto', 'atualizacao' -and -not $Ligacao.Fechar) {
             $e.Cancel = $true
             Show-Confirmacao -Titulo 'Fechar no meio?' -Texto 'Uma mudança está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
                 $Ligacao.Fechar = $true; $App.Janela.Close()

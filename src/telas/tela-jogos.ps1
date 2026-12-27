@@ -5,17 +5,21 @@ function New-TelaJogos([hashtable]$Dados) {
     $otimizar = New-Botao 'Otimizar' -Principal
     $otimizar.Tag = $Dados
     $otimizar.add_Click({
-        Show-Confirmacao -Titulo 'Otimizar para jogos?' -Texto 'Aplica o modo Jogos. Dá para desfazer no Histórico.' -Acao 'Otimizar' -Origem $this -Argumento $this.Tag -AoConfirmar {
+        $texto = if ($this.Tag.Resumo) { $this.Tag.Resumo } else { 'Aplica o modo Jogos. Dá para desfazer no Histórico.' }
+        Show-Confirmacao -Titulo 'Otimizar para jogos?' -Texto $texto -Acao 'Otimizar' -Origem $this -Argumento $this.Tag -AoConfirmar {
             param($d) Invoke-Acao $d 'Otimizar'
         }
     })
     New-Cabecalho 'Jogos' @($otimizar)
 
     New-Lista @(foreach ($e in $Dados.Equipamento) {
-        $b = New-Botao $e.Botao
-        Set-Nome $b "$($e.Botao): $($e.Texto)"
-        $b.Tag = @{ Item = $e; Dados = $Dados }
-        $b.add_Click({ Invoke-Acao $this.Tag.Dados 'Equipamento' $this.Tag.Item })
+        $b = $null
+        if ($e.Botao) {
+            $b = New-Botao $e.Botao
+            Set-Nome $b "$($e.Botao): $($e.Texto)"
+            $b.Tag = @{ Item = $e; Dados = $Dados }
+            $b.add_Click({ Invoke-Acao $this.Tag.Dados 'Equipamento' $this.Tag.Item })
+        }
         New-Linha -Icone $e.Icone -Texto $e.Texto -Direita $b
     })
     New-Secao 'Ajustes'

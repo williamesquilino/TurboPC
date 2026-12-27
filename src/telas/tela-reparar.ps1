@@ -32,6 +32,13 @@ function Get-FerramentasDeReparo {
 # causas com as provas e o que fazer, ou "Não achamos a causa" com a orientação de medir de novo
 function New-SecaoLentidao($Item, $Dados) {
     New-Secao 'Por que está lento'
+    # programa em uso de propósito não é defeito, mas a pessoa fica sabendo quem pesa
+    $pesa = @($Item.Dados.QuemPesa | Where-Object { $_ })
+    if ($pesa) {
+        $quem = New-Lista @(New-Linha -Icone 'apps_20_regular' -Texto 'Quem mais pesa no processador' -Detalhe (($pesa | ForEach-Object { "$($_.Nome) ($([math]::Round($_.Sustentado))%)" }) -join ', '))
+        $quem.Margin = '0,0,0,8'
+        $quem
+    }
     if ($Item.Dados.SemCausa) {
         $medir = New-Botao 'Medir de novo'
         $medir.Tag = @{ Dados = $Dados; Item = $Item }

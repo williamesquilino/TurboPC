@@ -1,5 +1,5 @@
 ﻿# [parte] Histórico. Dados = @{ Dias = @(@{Nome;Itens}); Acoes = @{Desfazer;Relatorio;Restauracao} }
-# Item = @{Icone;Texto;Hora;Desfaz}
+# Item = @{Icone;Texto;Hora;Desfaz;Motivo;Aviso}
 
 function New-TelaHistorico([hashtable]$Dados) {
     $restaurar = New-Botao 'Restauração'
@@ -26,14 +26,16 @@ function New-TelaHistorico([hashtable]$Dados) {
                 Set-Nome $u "Desfazer: $($h.Texto)"
                 $u.Tag = @{ Item = $h; Dados = $Dados }
                 $u.add_Click({
-                    Show-Confirmacao -Titulo "Desfazer $($this.Tag.Item.Texto)?" -Texto 'Volta ao que era antes.' -Acao 'Desfazer' -Origem $this -Argumento $this.Tag -AoConfirmar {
+                    $texto = 'Volta ao que era antes.'
+                    if ($this.Tag.Item.Aviso) { $texto += "`n`n$($this.Tag.Item.Aviso)" }
+                    Show-Confirmacao -Titulo "Desfazer $($this.Tag.Item.Texto)?" -Texto $texto -Acao 'Desfazer' -Origem $this -Argumento $this.Tag -AoConfirmar {
                         param($c) Invoke-Acao $c.Dados 'Desfazer' $c.Item
                     }
                 })
                 $u.Margin = '14,0,0,0'
                 [void]$d.Children.Add($u)
             }
-            New-Linha -Icone $h.Icone -Texto $h.Texto -Direita $d
+            New-Linha -Icone $h.Icone -Texto $h.Texto -Detalhe $(if (-not $h.Desfaz) { $h.Motivo }) -Direita $d
         })
     }
 }

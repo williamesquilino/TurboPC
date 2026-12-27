@@ -4,6 +4,12 @@ $raizTelas = Join-Path (Split-Path $PSScriptRoot) 'src\telas'
 foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao', 'ligacao-telas') {
     $f = Join-Path $raizTelas "$p.ps1"; if (Test-Path $f) { . $f }
 }
+$raizInterface = Join-Path (Split-Path $raizTelas) 'interface'
+. (Join-Path $raizInterface 'fps.ps1')
+. (Join-Path $raizInterface 'programas.ps1')
+. (Join-Path $raizInterface 'atualizacao.ps1')
+$AppVersion = '2.0'
+. (Join-Path $raizTelas 'acoes.ps1')
 $EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
 
 function Get-Arvore($Elemento) {
@@ -33,7 +39,7 @@ function Wait-Ate([scriptblock]$Condicao, [int]$Segundos = 20) {
 function Wait-Trabalho { Wait-Ate { -not (Test-Ocupado) } }
 
 # motor de verdade mais as trocas de cada teste
-$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary, $AcoesLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
 $semVerificacoes = '$Global:Verificacoes.Clear()'
 function New-VerificacaoFalsa([string]$Id, [string]$Nome, [string]$Corpo, [int]$Limite = 10, [string]$Extra = '') {
     "Add-Verificacao -Id $Id -Nome '$Nome' -Icone info_20_regular -Limite $Limite $Extra -Coletar { @{ n = 1 } } -Avaliar { param(`$d) $Corpo }"
@@ -62,7 +68,8 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
 
 Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar,limpar' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar,desempenho,jogos,windows,programas,historico,config' ($Telas.Keys -join ',')
+    foreach ($id in @($Telas.Keys)) { Verdade ($Telas[$id].Construir) }
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -266,14 +273,17 @@ function Get-EtapasPadrao {
         sfc    = { @{ Ok = `$true; Situacao = 'intacto'; Mensagem = 'Arquivos íntegros' } }
     }
 }
+function Get-EstadoBitLocker { @{ Estado = 'desligado' } }
 "@
 $cincoEtapas = 'Saúde do disco', 'Ponto de restauração', 'Verificação do disco (chkdsk)', 'Imagem do Windows (DISM)', 'Arquivos do sistema (SFC)'
 
 Teste 'reparo completo avisa a duracao antes e mostra as cinco etapas' {
     $null = New-JanelaLigada $etapasFalsas
     Show-Tela 'reparar'; Push-Botao (Get-PorNome 'Ferramentas'); Push-Botao (Get-PorNome 'Começar: Reparo completo')
+    Wait-Ate { $App.Confirmacao }
     Verdade (-not (Test-Ocupado))
     Verdade (@(Get-Textos $UI.Camada | Where-Object { $_ -like '*mais de 1 hora*' }).Count)
+    Verdade (-not (@(Get-Textos $UI.Camada) -like '*BitLocker*'))
     Push-Botao (Get-PorNome 'Começar' $UI.Camada)
     Assert-Texto $cincoEtapas
     Wait-Trabalho
@@ -564,5 +574,394 @@ function Get-ItensLimpeza { param($Progresso, $Controle)
     Push-Botao (Get-PorNome 'Cancelar')
     Get-Lido limpar
     Assert-Texto 'Não medido', 'Limpar'
+}
+
+# ------------------------------------------------------------ Desempenho e Windows
+
+$ajustesFalsos = @'
+$Global:Modes = [ordered]@{ Recomendado = @{ Ids = @('powerplan', 'startupdelay', 'temp') } }
+function Get-ProfileIds($m) { @($Global:Modes[$m].Ids) }
+$TTasks = @(
+    @{ Id = 'powerplan'; Name = 'Energia no máximo'; Warn = '' }
+    @{ Id = 'startupdelay'; Name = 'Iniciar mais rápido'; Warn = '' }
+    @{ Id = 'temp'; Name = 'Temporários'; Warn = '' })
+function Get-EstadoTarefa { param([string[]]$Ids)
+    foreach ($id in $Ids) {
+        $e = @{ Id = $id; Estado = 'desligado'; Bloqueado = $false; Motivo = $null }
+        if ($id -eq 'startupdelay') { $e.Estado = 'ligado' }
+        if ($id -eq 'visualfx') { $e.Estado = 'parcial' }
+        if ($id -eq 'transparency') { $e.Estado = 'desconhecido'; $e.Motivo = 'Sem como ler' }
+        if ($id -eq 'browserbg') { $e.Bloqueado = $true; $e.Motivo = 'Política da empresa' }
+        if ($id -eq 'powerplan' -and (Get-Content $env:TPC2_FEITO -ErrorAction SilentlyContinue) -contains 'powerplan=True') { $e.Estado = 'ligado' }
+        $e
+    }
+}
+function Set-Chave { param($Id, [bool]$Ligar)
+    Start-Sleep -Milliseconds 300; Add-Content $env:TPC2_FEITO "$Id=$Ligar"
+    if ($Id -eq 'visualfx') { return @{ Id = $Id; Resultado = 'naomudou'; Estado = 'parcial'; Texto = 'O Windows continua como antes' } }
+    @{ Id = $Id; Resultado = 'mudou'; Estado = 'ligado'; Texto = 'Agora está ligado' }
+}
+function Invoke-TTasks { param($Ids, $Label, [switch]$PassThru, [switch]$Historico, $OnProgress, [switch]$RestorePoint)
+    Add-Content $env:TPC2_FEITO "$Label|$($Ids -join ',')|$([bool]$RestorePoint)"
+    foreach ($i in $Ids) { [pscustomobject]@{ Id = $i; Ok = $true; Mensagem = 'ok' } }
+}
+'@
+function New-JanelaDeAjustes([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$ajustesFalsos" -SemAdmin:$SemAdmin
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"; Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+    Show-Tela 'desempenho'; Get-Lido chaves
+}
+
+Teste 'chaves mostram o estado lido; parcial, desconhecido e bloqueado tem aparencia e motivo proprios' {
+    New-JanelaDeAjustes
+    Verdade (-not (Get-PorNome 'Energia no máximo').IsChecked)
+    Verdade ([bool](Get-PorNome 'Iniciar mais rápido').IsChecked)
+    Assert-Texto 'Parcial', 'Não verificado', 'Bloqueado'
+    Verdade (-not (Get-PorNome 'Fechar navegadores de verdade').IsEnabled)
+    $b = Get-PorNome 'Ligar: Sem transparência'
+    Verdade ($b.ToolTip.Text -like '*Sem como ler*')
+    Verdade (-not (Get-PorNome 'Sem transparência'))
+}
+Teste 'chave so muda de posicao depois da releitura' {
+    New-JanelaDeAjustes
+    $c = Get-PorNome 'Energia no máximo'
+    $c.IsChecked = $true; Push-Botao $c
+    Verdade (-not $c.IsChecked); Verdade (-not $c.IsEnabled)
+    Wait-Trabalho
+    Verdade ([bool](Get-PorNome 'Energia no máximo').IsChecked)
+    Igual 'powerplan=True' (Get-Feito)
+}
+Teste 'chave que nao pega fica como estava e avisa' {
+    New-JanelaDeAjustes
+    $c = Get-PorNome 'Menos animações'; $c.IsChecked = $true; Push-Botao $c
+    Wait-Trabalho
+    Verdade (-not (Get-PorNome 'Menos animações').IsChecked)
+    Verdade ((Get-Textos $UI.Camada) -contains 'O Windows continua como antes')
+}
+Teste 'modo passa pela revisao em palavras simples e usa o ponto de restauracao da preferencia' {
+    New-JanelaDeAjustes
+    Push-Botao (Get-PorNome 'Aplicar')
+    $texto = (Get-Textos $UI.Camada) -join ' '
+    Verdade ($texto -like '*Vai aplicar 2: Energia no máximo, Temporários.*')
+    Verdade ($texto -like '*ponto de restauração*')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Aplicar' $UI.Camada)
+    Wait-Trabalho
+    Igual 'Modo Recomendado|powerplan,startupdelay,temp|True' (Get-Feito)
+}
+Teste 'com a preferencia desligada o modo nao cria ponto' {
+    New-JanelaDeAjustes
+    $null = Set-Preferencia -Nome PontoRestauracao -Valor $false -Caminho $Ligacao.Config
+    Reset-Leitura chaves; Show-Tela 'desempenho'; Get-Lido chaves
+    Push-Botao (Get-PorNome 'Aplicar')
+    Verdade (((Get-Textos $UI.Camada) -join ' ') -notlike '*ponto de restauração*')
+    Push-Botao (Get-PorNome 'Aplicar' $UI.Camada); Wait-Trabalho
+    Verdade ((Get-Feito) -like '*|False')
+    Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+}
+Teste 'sem administrador nem chave nem modo mudam nada' {
+    New-JanelaDeAjustes -SemAdmin
+    $c = Get-PorNome 'Energia no máximo'; $c.IsChecked = $true; Push-Botao $c
+    Verdade (-not (Test-Ocupado)); Verdade (-not $c.IsChecked)
+    Close-Confirmacao
+    Push-Botao (Get-PorNome 'Aplicar'); Push-Botao (Get-PorNome 'Aplicar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+}
+Teste 'Windows usa a mesma leitura' {
+    New-JanelaDeAjustes
+    Show-Tela 'windows'
+    Assert-Texto 'Menos coleta de dados', 'Mostrar o tipo dos arquivos'
+}
+
+# ------------------------------------------------------------ Jogos
+
+$videoFalso = @'
+function Read-Video { @{ Placas = @([pscustomobject]@{ Name = 'NVIDIA GeForce Teste'; DriverVersion = '1'; CurrentRefreshRate = 60; CurrentHorizontalResolution = 1920; CurrentVerticalResolution = 1080 })
+                         Modos = @([pscustomobject]@{ HorizontalResolution = 1920; VerticalResolution = 1080; RefreshRate = 144 }) } }
+'@
+function New-JanelaDeJogos([string]$Video = $videoFalso) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$ajustesFalsos`r`nfunction Find-Winget { }`r`n$Video"
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"
+    Show-Tela 'jogos'; Get-Lido chaves; Get-Lido jogos
+}
+Teste 'jogos mostra placa e monitor lidos; a taxa abre o Windows e nao troca sozinho' {
+    New-JanelaDeJogos
+    Assert-Texto 'NVIDIA GeForce Teste', 'Monitor em 60 Hz (vai até 144 Hz)', 'Teste de FPS'
+    Push-Botao (Get-PorNome 'Abrir configuração: Monitor em 60 Hz (vai até 144 Hz)')
+    Push-Botao (Get-PorNome 'Baixar driver: NVIDIA GeForce Teste')
+    Igual 'ms-settings:display' $abertos[0]
+    Verdade ($abertos[1] -like 'http*')
+    Igual 0 @(Get-Feito).Count
+}
+Teste 'video que nao responde aparece como nao verificado, sem botao de driver' {
+    New-JanelaDeJogos 'function Read-Video { }'
+    Verdade (@(Get-Textos | Where-Object { $_ -like 'Placa de vídeo não verificada*' }).Count)
+    Assert-Texto 'Teste de FPS'
+}
+Teste 'teste de FPS confirma, mede fora da janela com o medidor injetado e guarda o historico' {
+    New-JanelaDeJogos
+    $arquivoAntes = $Global:FpsFile
+    $Global:FpsFile = Join-Path $env:TEMP "tpc2-fps-$PID.json"; Remove-Item $Global:FpsFile -ErrorAction SilentlyContinue
+    try {
+        $Ligacao.MedidorFps = { param($sync, $Delay, $Seconds) $sync.FpsStatus = "Medindo de mentira $Seconds s"; Start-Sleep -Milliseconds 500
+            $sync.FpsResult = [pscustomobject]@{ Game = 'JogoTeste'; Avg = 120.0; Low1 = 90.0; Date = (Get-Date).ToString('s') } }
+        Push-Botao (Get-PorNome 'Medir: Teste de FPS')
+        Verdade (-not (Test-Ocupado))
+        Push-Botao (Get-PorNome 'Medir' $UI.Camada)
+        Wait-Ate { (Get-Textos) -contains 'Medindo de mentira 30 s' }
+        Wait-Trabalho
+        Assert-Texto 'Teste de FPS'
+        Verdade ((Get-Textos $UI.Camada) -contains '120 FPS em média, 90 no 1% mais baixo.')
+        Igual 1 @(Get-FpsHistory).Count
+    } finally { Remove-Item $Global:FpsFile -ErrorAction SilentlyContinue; $Global:FpsFile = $arquivoAntes }
+}
+
+# ------------------------------------------------------------ BitLocker e quem pesa
+
+Teste 'com o BitLocker ligado o aviso aparece antes de comecar o reparo completo' {
+    $null = New-JanelaLigada "$etapasFalsas`r`nfunction Get-EstadoBitLocker { @{ Estado = 'ligado' } }"
+    Confirm-ReparoReal
+    Wait-Ate { $App.Confirmacao }
+    Verdade (@(Get-Textos $UI.Camada | Where-Object { $_.Contains($Global:AvisoBitLocker) }).Count)
+    Verdade (-not (Test-Ocupado))
+}
+Teste 'BitLocker que nao responde nao trava o comeco do reparo' {
+    $null = New-JanelaLigada "$etapasFalsas`r`nfunction Get-EstadoBitLocker { Start-Sleep 20 }"
+    $Ligacao.EsperaBitLocker = 1
+    Confirm-ReparoReal; Confirm-ReparoReal
+    Wait-Ate { $App.Confirmacao } 10
+    Verdade (Get-PorNome 'Começar' $UI.Camada)
+}
+Teste 'lentidao mostra as causas novas e quem mais pesa, com texto que quebra em vez de cortar' {
+    $longo = 'Um programa indesejado está usando o processador o tempo todo e esta frase é comprida de propósito para quebrar em mais de uma linha'
+    $trocas = @($semVerificacoes
+        New-VerificacaoFalsa lentidao 'Lentidão' "New-Resultado -Id lentidao -Estado atencao -Texto '$longo' -Dados @{ SemCausa = `$false; Causas = @(@{ Id = 'indesejado'; Confianca = 'provavel'; Texto = '$longo'; Provas = @('$longo'); Sugestoes = @('$longo') }); QuemPesa = @(@{ Nome = 'ProgramaPesado'; Sustentado = 61.4 }) }") -join "`r`n"
+    $null = New-JanelaLigada $trocas
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Quem mais pesa no processador', 'ProgramaPesado (61%)', $longo
+    foreach ($t in Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -eq $longo }) { Igual 'Wrap' $t.TextWrapping }
+}
+
+# ------------------------------------------------------------ Programas
+
+$programasFalsos = @'
+function Get-EntradasDesinstalacao {
+    if (-not (@(Get-Content $env:TPC2_FEITO -ErrorAction SilentlyContinue) -like 'desinstalou*')) { [pscustomobject]@{ DisplayName = 'Programa Teste'; UninstallString = '"C:\x\un.exe" /S'; PSPath = 'HKLM' } }
+    [pscustomobject]@{ DisplayName = 'Só Meu'; UninstallString = 'C:\y\un.exe'; PSPath = 'Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\x' }
+}
+function Get-ProgramasEmUso {
+    @{ Nome = 'Editor'; Processo = 'editor'; Memoria = '100 MB'; Encerravel = $true }
+    @{ Nome = 'Do Windows'; Processo = 'svchost'; Memoria = '90 MB'; Encerravel = $false }
+}
+function Get-StartupEntries { }
+function Find-Winget { 'winget-falso' }
+function Invoke-Desinstalacao($c) { Add-Content $env:TPC2_FEITO "desinstalou $($c.Arquivo) $($c.Argumentos)" }
+function Invoke-Encerramento { param($Processo) Add-Content $env:TPC2_FEITO "encerrou $Processo"; 0 }
+'@
+function New-JanelaDeProgramas([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$programasFalsos" -SemAdmin:$SemAdmin
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"; Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+    $Ligacao.Instalador = { param($sync, $apps, $action) Add-Content $env:TPC2_FEITO "$action $(($apps | ForEach-Object { $_.Name }) -join ',')"; $sync.AppOk = 1; $sync.AppFail = 0 }
+    Show-Tela 'programas'; Get-Lido programas
+}
+Teste 'programas: o que nao e encerravel nao tem botao, e encerrar confirma' {
+    New-JanelaDeProgramas
+    Verdade (-not (Get-PorNome 'Encerrar Do Windows'))
+    Push-Botao (Get-PorNome 'Encerrar Editor')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Encerrar' $UI.Camada); Wait-Trabalho
+    Igual 'encerrou editor' (Get-Feito)
+}
+Teste 'desinstalar confirma, roda o desinstalador e confere a lista' {
+    New-JanelaDeProgramas
+    Push-Botao (Get-PorNome 'Desinstalar Programa Teste')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Desinstalar' $UI.Camada); Wait-Trabalho
+    Igual 'desinstalou C:\x\un.exe /S' (Get-Feito)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Desinstalado')
+}
+Teste 'programa so do usuario nunca roda elevado: abre a tela do Windows' {
+    New-JanelaDeProgramas
+    Push-Botao (Get-PorNome 'Desinstalar Só Meu'); Push-Botao (Get-PorNome 'Desinstalar' $UI.Camada); Wait-Trabalho
+    Igual 0 @(Get-Feito).Count
+    Igual 'ms-settings:appsfeatures' ($abertos -join ',')
+}
+Teste 'instalar e atualizar confirmam e usam o trabalhador injetado' {
+    New-JanelaDeProgramas
+    $caixa = Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.CheckBox] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq 'VLC' }
+    $caixa.IsChecked = $true; Push-Botao $caixa
+    Push-Botao (Get-PorNome 'Instalar (1)'); Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Instalar' $UI.Camada); Wait-Trabalho
+    Igual 'install VLC' (Get-Feito)
+    Close-Confirmacao; Reset-Feito; Get-Lido programas
+    Push-Botao (Get-PorNome 'Atualizar todos'); Push-Botao (Get-PorNome 'Atualizar' $UI.Camada); Wait-Trabalho
+    Igual 'upgrade ' (Get-Feito)
+}
+Teste 'sem administrador programas nao muda nada' {
+    New-JanelaDeProgramas -SemAdmin
+    Push-Botao (Get-PorNome 'Desinstalar Programa Teste'); Push-Botao (Get-PorNome 'Desinstalar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+}
+Teste 'comando de desinstalacao: msi, aspas, sem aspas e o que fica para o Windows' {
+    $msi = Get-ComandoDeDesinstalacao @{ Msi = $true; Chave = '{12345678-1234-1234-1234-123456789012}' }
+    Verdade ($msi.Arquivo -like '*msiexec.exe'); Verdade ($msi.Argumentos -like '/x {1234*')
+    $a = Get-ComandoDeDesinstalacao @{ Comando = 'C:\Program Files\X y\un.exe /a b' }
+    Igual 'C:\Program Files\X y\un.exe' $a.Arquivo; Igual '/a b' $a.Argumentos
+    Verdade (-not (Get-ComandoDeDesinstalacao @{ Comando = 'x.exe'; DoUsuario = $true }))
+    Verdade (-not (Get-ComandoDeDesinstalacao @{ Comando = 'rundll32 coisa' }))
+}
+Teste 'encerrar so mexe nos processos da sessao e de fora do Windows' {
+    $s = (Get-Process -Id $PID).SessionId
+    $parados = New-Object Collections.ArrayList
+    $lista = @([pscustomobject]@{ Id = 1001; SessionId = $s; Path = 'C:\Apps\a.exe' }, [pscustomobject]@{ Id = 1002; SessionId = $s + 1; Path = 'C:\Apps\a.exe' },
+               [pscustomobject]@{ Id = 1003; SessionId = $s; Path = "$env:windir\a.exe" }, [pscustomobject]@{ Id = $PID; SessionId = $s; Path = 'C:\Apps\a.exe' })
+    $null = Invoke-Encerramento -Processo 'a' -Ler { $lista } -Parar { param($p) [void]$parados.Add($p.Id) }
+    Igual '1001' ($parados -join ',')
+}
+
+# ------------------------------------------------------------ Histórico
+
+$historicoFalso = @'
+function Get-DiasDoHistorico {
+    @{ Dias = @(@{ Nome = 'Hoje'; Itens = @(
+        @{ Icone = 'games_20_regular'; Texto = 'Modo de Jogo'; Hora = '10:00'; Desfaz = $true; Aviso = 'Um ajuste fica como está.'; Arquivo = "$env:TPC2_FEITO.json" }
+        @{ Icone = 'broom_20_regular'; Texto = 'Limpeza'; Hora = '09:00'; Desfaz = $false; Motivo = 'Não há o que desfazer' }) }) }
+}
+function Undo-TRun { param($File) Add-Content $env:TPC2_FEITO "desfez $(Split-Path $File -Leaf)"; Set-Content -LiteralPath $File -Value '{"Undone":"2026-01-01T00:00:00"}' }
+function Get-UndoRuns { }
+'@
+function New-JanelaDeHistorico([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$historicoFalso" -SemAdmin:$SemAdmin
+    Show-Tela 'historico'; Get-Lido historico
+}
+Teste 'historico desfaz com confirmacao e diz o motivo quando nao da' {
+    New-JanelaDeHistorico
+    Assert-Texto 'Hoje', 'Não há o que desfazer'
+    Verdade (-not (Get-PorNome 'Desfazer: Limpeza'))
+    Push-Botao (Get-PorNome 'Desfazer: Modo de Jogo')
+    Verdade (((Get-Textos $UI.Camada) -join ' ') -like '*Um ajuste fica como está.*')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Desfazer' $UI.Camada); Wait-Trabalho
+    Verdade ((Get-Feito) -like 'desfez *')
+    Verdade ((Get-Textos $UI.Camada) -contains 'Desfeito. Reinicie o PC para valer tudo.')
+    Remove-Item "$env:TPC2_FEITO.json" -ErrorAction SilentlyContinue
+}
+Teste 'sem administrador nao desfaz; restauracao abre a do Windows; relatorio pede verificacao' {
+    New-JanelaDeHistorico -SemAdmin
+    Push-Botao (Get-PorNome 'Desfazer: Modo de Jogo'); Push-Botao (Get-PorNome 'Desfazer' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+    Close-Confirmacao
+    Push-Botao (Get-PorNome 'Restauração'); Verdade ($abertos[0] -like '*rstrui.exe')
+    Push-Botao (Get-PorNome 'Relatório'); Verdade ((Get-Textos $UI.Camada) -contains 'Verifique o PC primeiro')
+}
+
+# ------------------------------------------------------------ Configurações
+
+function New-JanelaDeConfig([string]$Trocas = $tudoCerto, [switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada $Trocas -SemAdmin:$SemAdmin
+    $Ligacao.Config = Join-Path $env:TEMP "tpc2-config-$PID.json"; Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+    $Ligacao.PastaLeitor = Join-Path $env:TEMP "tpc2-sem-leitor-$PID"
+    Show-Tela 'config'
+}
+Teste 'configuracoes gravam a escolha e valem ao abrir' {
+    New-JanelaDeConfig
+    $c = Get-PorNome 'Usar o Chocolatey se o winget falhar'; $c.IsChecked = $true; Push-Botao $c
+    Igual $true (Get-Preferencias -Caminho $Ligacao.Config).Chocolatey
+    $null = Set-Preferencia -Nome Tema -Valor escuro -Caminho $Ligacao.Config
+    Set-PreferenciasNaJanela
+    Igual 'escuro' $App.Tema
+    Remove-Item $Ligacao.Config -ErrorAction SilentlyContinue
+}
+Teste 'escolha que nao grava volta atras e avisa' {
+    New-JanelaDeConfig
+    $Ligacao.Config = "$env:windir\System32\drivers\etc\hosts\config.json"
+    $c = Get-PorNome 'Usar o Chocolatey se o winget falhar'; $c.IsChecked = $true; Push-Botao $c
+    Verdade (-not $c.IsChecked)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Não deu para salvar')
+}
+Teste 'procurar atualizacao usa a consulta injetada e so abre a pagina depois de confirmar' {
+    New-JanelaDeConfig
+    $Ligacao.Procurador = { param($sync, $Repo) $sync.UpdateInfo = [pscustomobject]@{ Version = '9.0'; Url = 'https://exemplo.invalid/versao' } }
+    Push-Botao (Get-PorNome "Procurar atualização: Versão $AppVersion")
+    Wait-Ate { $App.Confirmacao }
+    Igual 0 $abertos.Count
+    Push-Botao (Get-PorNome 'Abrir a página' $UI.Camada)
+    Igual 'https://exemplo.invalid/versao' ($abertos -join ',')
+}
+Teste 'remover leitor so aparece com o leitor, confirma e roda fora da janela' {
+    New-JanelaDeConfig "$tudoCerto`r`nfunction Uninstall-LeitorTemperatura { Add-Content `$env:TPC2_FEITO 'removeu'; @{ Ok = `$true; Texto = 'Leitor removido.' } }"
+    Verdade (-not (Get-PorNome 'Remover leitor: Leitor de temperatura'))
+    $Ligacao.PastaLeitor = $env:TEMP; Show-Tela 'config'
+    Push-Botao (Get-PorNome 'Remover leitor: Leitor de temperatura')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Remover' $UI.Camada); Wait-Trabalho
+    Igual 'removeu' (Get-Feito)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Leitor removido.')
+}
+Teste 'ponto de restauracao pede confirmacao e nao cria sem administrador' {
+    New-JanelaDeConfig -SemAdmin
+    Push-Botao (Get-PorNome 'Criar: Ponto de restauração')
+    Verdade (-not (Test-Ocupado))
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+}
+
+# ------------------------------------------------------------ atualização no .exe
+
+$lancamento = { param($sync, $Repo) $sync.UpdateInfo = [pscustomobject]@{ Version = '9.0'; Url = 'https://exemplo.invalid/versao'; Notes = 'Coisas novas'
+    Assets = @([pscustomobject]@{ Name = 'TurboPC.exe'; Url = 'https://exemplo.invalid/TurboPC.exe'; Digest = '' }) } }
+function New-PastaDoExe {
+    $pasta = Join-Path $env:TEMP "tpc2-exe-$PID"; Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue
+    $null = New-Item -ItemType Directory $pasta
+    Set-Content (Join-Path $pasta 'TurboPC.exe') 'velho'
+    $pasta
+}
+Teste 'no exe a atualizacao avisa, confirma, troca o arquivo e abre de novo' {
+    $pasta = New-PastaDoExe
+    try {
+        New-JanelaDeConfig
+        $Ligacao.Exe = Join-Path $pasta 'TurboPC.exe'; $Ligacao.Procurador = $lancamento
+        $Ligacao.Baixar = { param($url, $destino) Set-Content -LiteralPath $destino 'novo' }
+        Start-ProcuraDeAtualizacao -AoAbrir
+        Wait-Ate { $App.Confirmacao }
+        Verdade (((Get-Textos $UI.Camada) -join ' ') -like '*Coisas novas*')
+        Igual 'velho' (Get-Content $Ligacao.Exe)
+        Push-Botao (Get-PorNome 'Atualizar' $UI.Camada)
+        Wait-Trabalho
+        Igual 'novo' (Get-Content $Ligacao.Exe)
+        Igual 'velho' (Get-Content "$($Ligacao.Exe).old")
+        Igual $Ligacao.Exe ($abertos -join ',')
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'download que falha deixa o exe atual e avisa' {
+    $pasta = New-PastaDoExe
+    try {
+        New-JanelaDeConfig
+        $Ligacao.Exe = Join-Path $pasta 'TurboPC.exe'; $Ligacao.Procurador = $lancamento
+        $Ligacao.Baixar = { throw 'sem internet' }
+        Start-ProcuraDeAtualizacao; Wait-Ate { $App.Confirmacao }
+        Push-Botao (Get-PorNome 'Atualizar' $UI.Camada); Wait-Trabalho
+        Igual 'velho' (Get-Content $Ligacao.Exe)
+        Verdade ((Get-Textos $UI.Camada) -contains 'A atualização não foi feita')
+        Igual 0 $abertos.Count
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'arquivo diferente do publicado nao e trocado' {
+    $pasta = New-PastaDoExe
+    try {
+        $info = @{ Assets = @([pscustomobject]@{ Name = 'TurboPC.exe'; Url = 'x'; Digest = 'sha256:' + ('0' * 64) }) }
+        $r = Update-Executaveis -Info $info -Alvos @(Get-AlvosDaAtualizacao $info $pasta) -Baixar { param($u, $d) Set-Content -LiteralPath $d 'outro' }
+        Igual $false $r.Ok
+        Igual 'velho' (Get-Content (Join-Path $pasta 'TurboPC.exe'))
+        Verdade (-not (Test-Path (Join-Path $pasta 'TurboPC.exe.new')))
+    } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'telas e dados nao dependem de $PSScriptRoot, $PSCommandPath nem escrevem no console' {
+    $src = Split-Path $raizTelas
+    Igual '' (@(Get-ChildItem (Join-Path $src 'telas'), (Join-Path $src 'dados') -Filter *.ps1 | Select-String -Pattern '\$PSScriptRoot|\$PSCommandPath|Write-Host|Write-Warning' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ' ')
 }
 

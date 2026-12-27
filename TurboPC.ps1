@@ -98,8 +98,13 @@ function Update-Executaveis {
         }
         @{ Ok = $true; Trocados = $done.Count }
     } catch {
+        $motivo = $_.Exception.Message
+        # parou no meio da troca: o antigo volta para o lugar
+        foreach ($t in $done) {
+            if (-not (Test-Path -LiteralPath $t.FullName) -and (Test-Path -LiteralPath "$($t.FullName).old")) { Rename-Item -LiteralPath "$($t.FullName).old" -NewName $t.Name -ErrorAction SilentlyContinue }
+        }
         foreach ($t in $Alvos) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
-        @{ Ok = $false; Texto = $_.Exception.Message }
+        @{ Ok = $false; Texto = $motivo }
     }
 }
 
@@ -4866,11 +4871,19 @@ function New-Grupo {
 
 # ------------------------------------------------------------ tarefas
 
-# Linha de uma tarefa da biblioteca. Item: @{Id;Nome;Icone;Descricao;Aviso;Botao;Ligado}
+# Linha de uma tarefa da biblioteca. Item: @{Id;Nome;Icone;Descricao;Aviso;Botao;Ligado}; o lido de verdade traz
+# também Estado (ligado, desligado, parcial, desconhecido, naoaplica), Bloqueado e Motivo.
 # Com Botao vira ação com botão; sem, vira chave. Aviso pede confirmação antes de mudar.
 function New-LinhaTarefa($Item, $Dados) {
     $dica = if ($Item.Aviso) { "$($Item.Descricao)`n`n$($Item.Aviso)" } else { $Item.Descricao }
-    if ($Item.Botao) {
+    # o que não é um simples ligado ou desligado diz o nome na linha e o motivo na dica
+    $rotulo = if ($Item.Bloqueado) { 'Bloqueado' } else { switch ($Item.Estado) { 'parcial' { 'Parcial' } 'desconhecido' { 'Não verificado' } 'naoaplica' { 'Não se aplica' } } }
+    if ($Item.Motivo) { $dica += "`n`n$($Item.Motivo)" }
+    elseif ($Item.Estado -eq 'parcial') { $dica += "`n`nSó uma parte do ajuste está aplicada" }
+    if ($Item.Estado -eq 'naoaplica') {
+        $c = New-Object Windows.Controls.Control
+        $c.Focusable = $false
+    } elseif ($Item.Botao) {
         $c = New-Botao $Item.Botao
         Set-Nome $c "$($Item.Botao): $($Item.Nome)"
         $c.add_Click({
@@ -4880,8 +4893,19 @@ function New-LinhaTarefa($Item, $Dados) {
                 Show-Confirmacao -Titulo "$($t.Item.Nome)?" -Texto $(if ($t.Item.Aviso) { $t.Item.Aviso } else { $t.Item.Descricao }) -Acao $t.Item.Botao -Origem $this -Argumento $t -AoConfirmar $rodar
             } else { & $rodar $t }
         })
+    } elseif ($Item.Estado -eq 'desconhecido' -and -not $Item.Bloqueado) {
+        # sem saber como está, uma chave numa das posições mentiria: só oferece ligar
+        $c = New-Botao 'Ligar'
+        Set-Nome $c "Ligar: $($Item.Nome)"
+        $c.add_Click({
+            $t = $this.Tag
+            $rodar = { param($t) Invoke-Acao $t.Dados 'Alternar' $t.Item $true $t.Controle }
+            if ($t.Item.Aviso) { Show-Confirmacao -Titulo "Ligar $($t.Item.Nome)?" -Texto $t.Item.Aviso -Acao 'Ligar' -Origem $this -Argumento $t -AoConfirmar $rodar }
+            else { & $rodar $t }
+        })
     } else {
         $c = New-Chave $Item.Nome -Ligada:([bool]$Item.Ligado)
+        if ($Item.Bloqueado) { $c.IsEnabled = $false }
         $c.add_Click({
             $t = $this.Tag
             if ($this.IsChecked -and $t.Item.Aviso) {
@@ -4889,16 +4913,26 @@ function New-LinhaTarefa($Item, $Dados) {
                 Show-Confirmacao -Titulo "Ligar $($t.Item.Nome)?" -Texto $t.Item.Aviso -Acao 'Ligar' -Origem $this -Argumento $t -AoConfirmar {
                     param($t)
                     $t.Controle.IsChecked = $true; $t.Item.Ligado = $true
-                    Invoke-Acao $t.Dados 'Alternar' $t.Item $true
+                    Invoke-Acao $t.Dados 'Alternar' $t.Item $true $t.Controle
                 }
             } else {
                 $t.Item.Ligado = [bool]$this.IsChecked
-                Invoke-Acao $t.Dados 'Alternar' $t.Item $t.Item.Ligado
+                Invoke-Acao $t.Dados 'Alternar' $t.Item $t.Item.Ligado $this
             }
         })
     }
     $c.Tag = @{ Item = $Item; Dados = $Dados; Controle = $c }
-    $linha = New-Linha -Icone $Item.Icone -Texto $Item.Nome -Direita $c
+    $direita = $c
+    if ($rotulo) {
+        $direita = New-Object Windows.Controls.StackPanel
+        $direita.Orientation = 'Horizontal'
+        $r = New-Texto $rotulo -Tamanho 12 -Cor $(if ($Item.Estado -eq 'parcial' -or $Item.Bloqueado) { 'Alerta' } else { 'Texto2' })
+        $r.Margin = '0,0,12,0'
+        Set-Dica $r $dica
+        [void]$direita.Children.Add($r); [void]$direita.Children.Add($c)
+    }
+    $linha = New-Linha -Icone $Item.Icone -Texto $Item.Nome -Direita $direita
+    $c.Tag.Linha = $linha
     $linha.Child.Children[1].ToolTip = New-Dica $dica
     $linha.Child.Children[1].HorizontalAlignment = 'Left'
     Set-Dica $c $dica
@@ -4924,8 +4958,11 @@ function Show-Confirmacao {
     $pilha = New-Object Windows.Controls.StackPanel
     $t = New-Texto $Titulo -Tamanho 18 -Forte -Titulo
     $t.TextWrapping = 'Wrap'
-    $corpo = New-Texto $Texto -Cor 'Texto2'
-    $corpo.TextWrapping = 'Wrap'; $corpo.Margin = '0,8,0,20'
+    $frase = New-Texto $Texto -Cor 'Texto2'
+    $frase.TextWrapping = 'Wrap'
+    # revisão comprida rola dentro da caixa, sem empurrar os botões para fora
+    $corpo = New-Object Windows.Controls.ScrollViewer
+    $corpo.MaxHeight = 320; $corpo.VerticalScrollBarVisibility = 'Auto'; $corpo.Margin = '0,8,0,20'; $corpo.Content = $frase
     $botoes = New-Object Windows.Controls.StackPanel
     $botoes.Orientation = 'Horizontal'; $botoes.HorizontalAlignment = 'Right'
     $cancelar = New-Botao 'Cancelar'
@@ -5499,6 +5536,13 @@ function Get-FerramentasDeReparo {
 # causas com as provas e o que fazer, ou "Não achamos a causa" com a orientação de medir de novo
 function New-SecaoLentidao($Item, $Dados) {
     New-Secao 'Por que está lento'
+    # programa em uso de propósito não é defeito, mas a pessoa fica sabendo quem pesa
+    $pesa = @($Item.Dados.QuemPesa | Where-Object { $_ })
+    if ($pesa) {
+        $quem = New-Lista @(New-Linha -Icone 'apps_20_regular' -Texto 'Quem mais pesa no processador' -Detalhe (($pesa | ForEach-Object { "$($_.Nome) ($([math]::Round($_.Sustentado))%)" }) -join ', '))
+        $quem.Margin = '0,0,0,8'
+        $quem
+    }
     if ($Item.Dados.SemCausa) {
         $medir = New-Botao 'Medir de novo'
         $medir.Tag = @{ Dados = $Dados; Item = $Item }
@@ -5783,17 +5827,21 @@ function New-TelaJogos([hashtable]$Dados) {
     $otimizar = New-Botao 'Otimizar' -Principal
     $otimizar.Tag = $Dados
     $otimizar.add_Click({
-        Show-Confirmacao -Titulo 'Otimizar para jogos?' -Texto 'Aplica o modo Jogos. Dá para desfazer no Histórico.' -Acao 'Otimizar' -Origem $this -Argumento $this.Tag -AoConfirmar {
+        $texto = if ($this.Tag.Resumo) { $this.Tag.Resumo } else { 'Aplica o modo Jogos. Dá para desfazer no Histórico.' }
+        Show-Confirmacao -Titulo 'Otimizar para jogos?' -Texto $texto -Acao 'Otimizar' -Origem $this -Argumento $this.Tag -AoConfirmar {
             param($d) Invoke-Acao $d 'Otimizar'
         }
     })
     New-Cabecalho 'Jogos' @($otimizar)
 
     New-Lista @(foreach ($e in $Dados.Equipamento) {
-        $b = New-Botao $e.Botao
-        Set-Nome $b "$($e.Botao): $($e.Texto)"
-        $b.Tag = @{ Item = $e; Dados = $Dados }
-        $b.add_Click({ Invoke-Acao $this.Tag.Dados 'Equipamento' $this.Tag.Item })
+        $b = $null
+        if ($e.Botao) {
+            $b = New-Botao $e.Botao
+            Set-Nome $b "$($e.Botao): $($e.Texto)"
+            $b.Tag = @{ Item = $e; Dados = $Dados }
+            $b.add_Click({ Invoke-Acao $this.Tag.Dados 'Equipamento' $this.Tag.Item })
+        }
         New-Linha -Icone $e.Icone -Texto $e.Texto -Direita $b
     })
     New-Secao 'Ajustes'
@@ -5847,7 +5895,15 @@ function New-AbaInstalar([hashtable]$Dados) {
         $caixa = New-Caixa $p.Nome -Marcada:([bool]$p.Marcado)
         $caixa.Tag = @{ Item = $p; Botao = $instalar }
         $caixa.add_Click({ $t = $this.Tag; $t.Item.Marcado = [bool]$this.IsChecked; Update-BotaoInstalar $t.Botao })
-        $linha = New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Dica $p.Dica -Direita $caixa
+        $direita = $caixa
+        if ($p.Instalado) {
+            $direita = New-Object Windows.Controls.StackPanel
+            $direita.Orientation = 'Horizontal'
+            $ja = New-Texto 'Instalado' -Tamanho 12 -Cor 'Texto2'
+            $ja.Margin = '0,0,14,0'
+            [void]$direita.Children.Add($ja); [void]$direita.Children.Add($caixa)
+        }
+        $linha = New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Dica $p.Dica -Direita $direita
         Set-Dica $caixa $p.Dica
         $linha.Uid = $p.Nome
         $linha
@@ -5867,7 +5923,8 @@ function New-AbaInstalar([hashtable]$Dados) {
 function New-TelaProgramas([hashtable]$Dados) {
     $direita = @()
     if ($Dados.Atualizacoes) {
-        $b = New-Botao "Atualizar $($Dados.Atualizacoes)" -Principal
+        # quando não se sabe quantos têm versão nova, o botão não inventa um número
+        $b = New-Botao "Atualizar $(if ($Dados.Atualizacoes -is [bool]) { 'todos' } else { $Dados.Atualizacoes })" -Principal
         $b.Tag = $Dados
         $b.add_Click({ Invoke-Acao $this.Tag 'AtualizarTodos' })
         $direita = @($b)
@@ -5892,7 +5949,23 @@ function New-TelaProgramas([hashtable]$Dados) {
     })
     $inicializacao = New-Lista @(foreach ($p in $Dados.Inicializacao) { New-LinhaInicializacao $p $Dados })
     $emUso = New-Lista @(foreach ($p in $Dados.EmUso) {
-        New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita (New-Texto $p.Memoria -Tamanho 12 -Cor 'Texto2') })
+        $d = New-Object Windows.Controls.StackPanel
+        $d.Orientation = 'Horizontal'
+        [void]$d.Children.Add((New-Texto $p.Memoria -Tamanho 12 -Cor 'Texto2'))
+        # do Windows, antivírus e serviço não se encerram: nem botão têm
+        if ($p.Encerravel -and $Dados.Acoes.Encerrar) {
+            $x = New-Botao '' -Icone 'dismiss_circle_20_regular' -Dica 'Encerrar'
+            Set-Nome $x "Encerrar $($p.Nome)"
+            $x.Margin = '14,0,0,0'
+            $x.Tag = @{ Item = $p; Dados = $Dados }
+            $x.add_Click({
+                Show-Confirmacao -Titulo "Encerrar $($this.Tag.Item.Nome)?" -Texto 'O que não foi salvo nele se perde.' -Acao 'Encerrar' -Origem $this -Argumento $this.Tag -AoConfirmar {
+                    param($c) Invoke-Acao $c.Dados 'Encerrar' $c.Item
+                }
+            })
+            [void]$d.Children.Add($x)
+        }
+        New-Linha -Icone (Get-IconeDoPrograma $p) -Texto $p.Nome -Direita $d })
 
     New-Abas -Nome 'Programas' -Abas @(
         @{ Nome = 'Instalados'; Itens = @($instalados) }
@@ -5900,7 +5973,7 @@ function New-TelaProgramas([hashtable]$Dados) {
         @{ Nome = 'Ao iniciar'; Itens = @($inicializacao) }
         @{ Nome = 'Em uso'; Itens = @($emUso) })
 }
-# Item = @{Icone;Texto;Hora;Desfaz}
+# Item = @{Icone;Texto;Hora;Desfaz;Motivo;Aviso}
 
 function New-TelaHistorico([hashtable]$Dados) {
     $restaurar = New-Botao 'Restauração'
@@ -5927,24 +6000,27 @@ function New-TelaHistorico([hashtable]$Dados) {
                 Set-Nome $u "Desfazer: $($h.Texto)"
                 $u.Tag = @{ Item = $h; Dados = $Dados }
                 $u.add_Click({
-                    Show-Confirmacao -Titulo "Desfazer $($this.Tag.Item.Texto)?" -Texto 'Volta ao que era antes.' -Acao 'Desfazer' -Origem $this -Argumento $this.Tag -AoConfirmar {
+                    $texto = 'Volta ao que era antes.'
+                    if ($this.Tag.Item.Aviso) { $texto += "`n`n$($this.Tag.Item.Aviso)" }
+                    Show-Confirmacao -Titulo "Desfazer $($this.Tag.Item.Texto)?" -Texto $texto -Acao 'Desfazer' -Origem $this -Argumento $this.Tag -AoConfirmar {
                         param($c) Invoke-Acao $c.Dados 'Desfazer' $c.Item
                     }
                 })
                 $u.Margin = '14,0,0,0'
                 [void]$d.Children.Add($u)
             }
-            New-Linha -Icone $h.Icone -Texto $h.Texto -Direita $d
+            New-Linha -Icone $h.Icone -Texto $h.Texto -Detalhe $(if (-not $h.Desfaz) { $h.Motivo }) -Direita $d
         })
     }
 }
-#   Acoes = @{Tema;ModoLeve;PontoRestauracao;Chocolatey;ProcurarAtualizacao;AbrirRegistros;CriarPonto} }
+#   Leitor; Acoes = @{Tema;ModoLeve;PontoRestauracao;Chocolatey;ProcurarAtualizacao;AbrirRegistros;CriarPonto;RemoverLeitor} }
+# A ação de uma chave recebe também o controle, para voltar atrás se não der para gravar
 
 function New-LinhaOpcao([string]$Icone, [string]$Nome, [string]$Dica, [bool]$Ligada, [string]$Acao, $Dados) {
     $c = New-Chave $Nome -Ligada:$Ligada
     Set-Dica $c $Dica
     $c.Tag = @{ Acao = $Acao; Dados = $Dados }
-    $c.add_Click({ $t = $this.Tag; $t.Dados[$t.Acao] = [bool]$this.IsChecked; Invoke-Acao $t.Dados $t.Acao ([bool]$this.IsChecked) })
+    $c.add_Click({ $t = $this.Tag; $t.Dados[$t.Acao] = [bool]$this.IsChecked; Invoke-Acao $t.Dados $t.Acao ([bool]$this.IsChecked) $this })
     New-Linha -Icone $Icone -Texto $Nome -Dica $Dica -Direita $c
 }
 
@@ -5971,6 +6047,7 @@ function New-TelaConfig([hashtable]$Dados) {
         (New-LinhaBotao 'history_20_regular' 'Ponto de restauração' 'Criar' 'CriarPonto' $Dados)
         (New-LinhaBotao 'arrow_sync_20_regular' "Versão $($Dados.Versao)" 'Procurar atualização' 'ProcurarAtualizacao' $Dados)
         (New-LinhaBotao 'folder_20_regular' 'Registros' 'Abrir' 'AbrirRegistros' $Dados)
+        if ($Dados.Leitor) { New-LinhaBotao 'temperature_20_regular' 'Leitor de temperatura' 'Remover leitor' 'RemoverLeitor' $Dados }
         (New-Linha -Icone 'info_20_regular' -Texto 'Sobre' -Direita (New-Texto 'Gratuito e de código aberto' -Tamanho 12 -Cor 'Texto2')))
     $mais.Margin = '0,10,0,0'
     $mais
@@ -6258,6 +6335,16 @@ function Initialize-Ligacao {
     $Ligacao.Feitas = New-Object Collections.ArrayList
     # das outras telas: o que já foi lido, as leituras em curso e o passo de quem demora
     $Ligacao.Lido = @{}; $Ligacao.Lendo = @{}; $Ligacao.Passo = @{}; $Ligacao.Legenda = @{}
+    $Ligacao.Config = $Global:ArquivoConfig
+    $Ligacao.MedidorFps = $fpsWorker
+    $Ligacao.EsperaBitLocker = 8
+    $Ligacao.Instalador = $appWorker
+    $Ligacao.Aba = 0
+    $Ligacao.Procurador = $updateWorker
+    # só quando é o .exe há arquivo para trocar (não depende do cabeçalho da 1.x)
+    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $Ligacao.Exe = if ($exe -notmatch '\\(powershell|pwsh|powershell_ise)\.exe$') { $exe }
+    $Ligacao.PastaLeitor = $Global:PastaLeitor
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -6328,6 +6415,12 @@ function Open-Trabalho($T) {
 
 function Test-Ocupado { [bool]($Ligacao.Trabalho -or $Ligacao.Fila.Count) }
 
+# falha nossa vai para o registro: no .exe sem console, um aviso do PowerShell viraria caixa de mensagem
+function Write-Falha([string]$Texto) {
+    Write-Debug $Texto
+    if ($Ligacao.Log) { try { Add-Content -LiteralPath $Ligacao.Log -Value "[$(Get-Date -Format 'HH:mm:ss')] ERRO $Texto" -Encoding UTF8 } catch {} }
+}
+
 # chamado pelo relógio, na thread da janela
 function Step-Trabalhos {
     foreach ($t in @($Ligacao.Trabalho) + @($Ligacao.Soltos)) {
@@ -6339,16 +6432,16 @@ function Step-Trabalhos {
             if ($recado.ContainsKey('Fim')) { $t.Fim = $recado.Fim }
             elseif ($recado.ContainsKey('Erro')) { $t.Erro = $recado.Erro }
             else {
-                try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Warning "recado de $($t.Tipo): $($_.Exception.Message)" }
+                try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Falha "recado de $($t.Tipo): $($_.Exception.Message)" }
             }
         }
-        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Warning "passo de $($t.Tipo): $($_.Exception.Message)" }
+        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Falha "passo de $($t.Tipo): $($_.Exception.Message)" }
         if (-not $terminou) {
             # leitura presa no Windows não dá para interromper: larga a thread e diz que não respondeu
             if ($t.Limite -and $Ligacao.Soltos.Contains($t) -and ((Get-Date) - $t.Inicio).TotalSeconds -gt $t.Limite) {
                 $Ligacao.Soltos.Remove($t)
                 [void]$t.Ps.BeginStop($null, $null)
-                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Falha "fim de $($t.Tipo): $($_.Exception.Message)" }
             }
             continue
         }
@@ -6363,7 +6456,7 @@ function Step-Trabalhos {
                 Open-Trabalho $Ligacao.Trabalho
             }
         }
-        try { if ($t.AoFim) { & $t.AoFim $t $fim $erro } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+        try { if ($t.AoFim) { & $t.AoFim $t $fim $erro } } catch { Write-Falha "fim de $($t.Tipo): $($_.Exception.Message)" }
         # quem esperava a vez e tem tela de andamento aparece agora
         if ($t.Tipo -ne 'leitura' -and $Ligacao.Trabalho.Tipo -in 'verificar', 'reparo') { Update-Tela }
     }
@@ -6543,9 +6636,18 @@ function Start-FerramentaReal($Item, $Botao) {
 
 function Confirm-ReparoReal {
     if (-not $Ligacao.Admin) { Show-Aviso 'Precisa abrir o TurboPC como administrador' 'Sem isso o reparo completo não roda.'; return }
-    Show-Confirmacao -Titulo 'Reparo completo?' -Acao 'Começar' -AoConfirmar { Start-ReparoReal } -Texto (
-        'Pode levar mais de 1 hora. Deixe o PC na tomada. Dá para parar entre uma etapa e outra. ' +
-        'Conserta arquivos do Windows danificados; não promete deixar o PC mais rápido.')
+    # o aviso do BitLocker vem antes de começar; sem resposta em poucos segundos, segue sem ele
+    if ($Ligacao.PerguntandoBitLocker) { return }
+    $Ligacao.PerguntandoBitLocker = $true
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite $Ligacao.EsperaBitLocker -Corpo { @{ Estado = (Get-EstadoBitLocker).Estado; Aviso = $Global:AvisoBitLocker } } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.PerguntandoBitLocker = $false
+        if ($App.Confirmacao) { return }
+        $texto = 'Pode levar mais de 1 hora. Deixe o PC na tomada. Dá para parar entre uma etapa e outra. ' +
+            'Conserta arquivos do Windows danificados; não promete deixar o PC mais rápido.'
+        if ($fim.Estado -eq 'ligado') { $texto += "`n`n$($fim.Aviso)" }
+        Show-Confirmacao -Titulo 'Reparo completo?' -Acao 'Começar' -AoConfirmar { Start-ReparoReal } -Texto $texto
+    }
 }
 
 function Start-ReparoReal {
@@ -6721,7 +6823,7 @@ function Start-InicializacaoReal($Item, [bool]$Ligar, $Chave) {
         $c.Item.Ligado = $fim.Ligado
         $c.Chave.IsChecked = $fim.Ligado; $c.Chave.IsEnabled = $true
         # a mesma lista aparece em Programas: os dois guardam o mesmo estado
-        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Programas.Inicializacao)) {
+        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Lido.programas.Inicializacao)) {
             if ($i -and $i.Nome -eq $c.Item.Nome -and $i.Escopo -eq $c.Item.Escopo) { $i.Ligado = $fim.Ligado }
         }
         if ($c.Visita -ne $App.Visita) { Update-Tela }
@@ -6803,14 +6905,26 @@ function Register-TelasReais {
     Register-Tela -Id inicio -Nome 'Início' -Icone home -Construir { New-TelaInicio -Dados (Get-DadosDoInicio) }
     Register-Tela -Id reparar -Nome 'Reparar' -Icone wrench -Construir { New-VistaDoReparar }
     Register-Tela -Id limpar -Nome 'Limpar' -Icone broom -Construir { New-VistaDoLimpar }
+    Register-Tela -Id desempenho -Nome 'Desempenho' -Icone top_speed -Construir { New-VistaDoDesempenho }
+    Register-Tela -Id jogos -Nome 'Jogos' -Icone games -Construir { New-VistaDosJogos }
+    Register-Tela -Id windows -Nome 'Windows' -Icone window -Construir { New-VistaDoWindows }
+    Register-Tela -Id programas -Nome 'Programas' -Icone apps -Construir { New-VistaDosProgramas }
+    Register-Tela -Id historico -Nome 'Histórico' -Icone history -Construir { New-VistaDoHistorico }
+    Register-Tela -Id config -Nome 'Configurações' -Icone settings -Construir { New-VistaDaConfig }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo
 function Connect-Janela($Janela) {
-    $Janela.add_ContentRendered({ Start-LeituraInicial; Start-Medidas })
+    $Janela.add_ContentRendered({
+        Start-LeituraInicial; Start-Medidas
+        if ($Ligacao.Exe) {
+            Remove-Item -Path (Join-Path (Split-Path $Ligacao.Exe) 'TurboPC*.exe.old') -Force -ErrorAction SilentlyContinue
+            Start-ProcuraDeAtualizacao -AoAbrir
+        }
+    })
     $Janela.add_Closing({
         param($s, $e)
-        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto' -and -not $Ligacao.Fechar) {
+        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto', 'atualizacao' -and -not $Ligacao.Fechar) {
             $e.Cancel = $true
             Show-Confirmacao -Titulo 'Fechar no meio?' -Texto 'Uma mudança está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
                 $Ligacao.Fechar = $true; $App.Janela.Close()
@@ -6859,10 +6973,10 @@ function New-TelaSemDados([string]$Titulo, [string]$Chave, $Erro) {
 
 # Mudança no PC: espera a vez, uma de cada vez
 function Start-Mudanca {
-    param([string]$Tipo, [scriptblock]$Corpo, [hashtable]$P = @{}, $Contexto, [scriptblock]$AoFim, [scriptblock]$AoRecado)
+    param([string]$Tipo, [scriptblock]$Corpo, [hashtable]$P = @{}, $Contexto, [scriptblock]$AoFim, [scriptblock]$AoRecado, [scriptblock]$AoPasso)
     if ($P.Keys -notcontains 'Log') { $P.Log = $Ligacao.Log }
     $texto = "param(`$P, `$Recados, `$Controle) if (`$P.Log) { `$Global:TLogFile = `$P.Log }`r`n& {$Corpo} `$P `$Recados `$Controle"
-    $null = Start-Trabalho -Tipo $Tipo -Corpo ([scriptblock]::Create($texto)) -P $P -ComBiblioteca -Contexto $Contexto -AoFim $AoFim -AoRecado $AoRecado
+    $null = Start-Trabalho -Tipo $Tipo -Corpo ([scriptblock]::Create($texto)) -P $P -ComBiblioteca -Contexto $Contexto -AoFim $AoFim -AoRecado $AoRecado -AoPasso $AoPasso
 }
 
 # ------------------------------------------------------------ Limpar
@@ -6937,6 +7051,932 @@ function Start-LimpezaReal($Itens) {
     }
     Show-Tela limpar
 }
+
+# ------------------------------------------------------------ Desempenho, Jogos e Windows
+
+$TelasDeAjustes = 'desempenho', 'jogos', 'windows'
+
+# A divisão das linhas, os nomes e os textos são os das telas de exemplo (um teste compara com a biblioteca)
+function Get-LayoutDosAjustes {
+    if (-not $Ligacao.Layout) { $Ligacao.Layout = New-DadosDeExemplo }
+    $Ligacao.Layout
+}
+function Get-ItensDoLayout {
+    $l = Get-LayoutDosAjustes
+    @($l.desempenho.Principais) + @($l.desempenho.Extras) + @($l.jogos.Principais) + @($l.jogos.Extras) +
+    @($l.windows.Privacidade.Principais) + @($l.windows.Privacidade.Extras) + @($l.windows.DiaADia.Principais) + @($l.windows.DiaADia.Extras)
+}
+
+function Start-LeituraDosAjustes {
+    Start-LeituraDeTela -Chave chaves -Mostram $TelasDeAjustes -ComBiblioteca -Limite 120 -P @{ Ids = @(Get-ItensDoLayout | ForEach-Object { $_.Id }) } -Corpo {
+        param($P)
+        $modos = @{}
+        foreach ($m in @($Global:Modes.Keys)) { $modos[$m] = @(Get-ProfileIds $m) }
+        $tarefas = @{}
+        foreach ($t in $TTasks) { $tarefas[$t.Id] = @{ Nome = $t.Name; Aviso = $t.Warn } }
+        @{ Estados = @(Get-EstadoTarefa -Ids $P.Ids); Modos = $modos; Tarefas = $tarefas }
+    }
+}
+
+function Set-EstadoNoItem($Item, $Estado) {
+    $Item.Estado = $Estado.Estado; $Item.Bloqueado = [bool]$Estado.Bloqueado; $Item.Motivo = $Estado.Motivo
+    $Item.Ligado = $Estado.Estado -eq 'ligado'
+}
+
+# Os dados das três telas, montados uma vez por leitura
+function Get-ListasDosAjustes($Lido) {
+    if ($Lido.Listas) { return $Lido.Listas }
+    $estados = @{}
+    foreach ($e in $Lido.Estados) { $estados[$e.Id] = $e }
+    $listas = New-DadosDeExemplo
+    $Ligacao.Layout = $listas
+    foreach ($i in Get-ItensDoLayout) {
+        $e = $estados[$i.Id]
+        if (-not $e) { $e = @{ Estado = 'desconhecido'; Motivo = 'Não deu para ler este ajuste' } }
+        # ação com botão não é chave: só interessa saber se existe neste PC
+        if ($i.Botao) { if ($e.Estado -eq 'naoaplica' -and $e.Motivo -like 'Nenhuma placa*') { Set-EstadoNoItem $i $e } }
+        else { Set-EstadoNoItem $i $e }
+    }
+    $Lido.Listas = $listas
+    $listas
+}
+
+# Revisão do modo em palavras simples, sem o que já está ligado
+function Get-ResumoDoModo([string]$Modo, $Lido) {
+    $ligados = @($Lido.Estados | Where-Object { $_.Estado -eq 'ligado' } | ForEach-Object { $_.Id })
+    $ids = @($Lido.Modos[$Modo] | Where-Object { $_ -and $ligados -notcontains $_ })
+    $nomes = @($ids | ForEach-Object { $Lido.Tarefas[$_].Nome })
+    $partes = @(if ($nomes) { "Vai aplicar $($nomes.Count): $($nomes -join ', ')." } else { 'Este modo já está aplicado.' })
+    $partes += @($ids | Where-Object { $Lido.Tarefas[$_].Aviso } | ForEach-Object { "$($Lido.Tarefas[$_].Nome): $($Lido.Tarefas[$_].Aviso)" })
+    $partes += 'Os arquivos apagados na limpeza não voltam; os ajustes dá para desfazer no Histórico.'
+    if ((Get-Preferencias -Caminho $Ligacao.Config).PontoRestauracao) { $partes += 'Antes, o Windows cria um ponto de restauração.' }
+    $partes -join "`n`n"
+}
+
+function Get-AcoesDosAjustes {
+    @{
+        Alternar = { param($item, $ligar, $controle) Start-ChaveReal $item $ligar $controle }
+        Executar = { param($item, $botao) Start-AcaoReal $item $botao }
+        AplicarModo = { param($modo) Start-ModoReal $modo.Id $modo.Nome }
+        Otimizar = { Start-ModoReal 'Jogos' 'Jogos' }
+    }
+}
+
+# Tela que depende dos ajustes: andamento de um modo, leitura, erro ou a tela
+function New-VistaDosAjustes([string]$Tela, [string]$Titulo, [scriptblock]$Montar) {
+    if ($Ligacao.Aplicando -eq $Tela) { New-Andamento $Titulo modo 'Aplicando…'; return }
+    $d = $Ligacao.Lido.chaves
+    if (-not $d) { Start-LeituraDosAjustes; New-TelaSemDados $Titulo chaves; return }
+    if ($d.Erro) { New-TelaSemDados $Titulo chaves $d.Erro; return }
+    & $Montar (Get-ListasDosAjustes $d) $d
+}
+
+function New-VistaDoDesempenho {
+    New-VistaDosAjustes desempenho 'Desempenho' {
+        param($listas, $lido)
+        foreach ($m in $listas.desempenho.Modos) { $m.Resumo = Get-ResumoDoModo $m.Id $lido }
+        $listas.desempenho.Acoes = Get-AcoesDosAjustes
+        New-TelaDesempenho -Dados $listas.desempenho
+    }
+}
+
+function New-VistaDoWindows {
+    New-VistaDosAjustes windows 'Windows' {
+        param($listas)
+        $listas.windows.Acoes = Get-AcoesDosAjustes
+        New-TelaWindows -Dados $listas.windows
+    }
+}
+
+# Troca só a linha, para a tela não voltar ao topo nem recolher o que está aberto
+function Update-LinhaDeTarefa($Linha, $Item, $Dados) {
+    $pai = $Linha.Parent
+    if (-not $pai) { return }
+    $nova = New-LinhaTarefa $Item $Dados
+    $nova.BorderThickness = $Linha.BorderThickness
+    $i = $pai.Children.IndexOf($Linha)
+    $pai.Children.RemoveAt($i); $pai.Children.Insert($i, $nova)
+}
+
+# A chave volta para onde estava e só muda depois que Set-Chave relê o Windows
+function Start-ChaveReal($Item, [bool]$Ligar, $Controle) {
+    $contexto = @{ Item = $Item; Controle = $Controle; Linha = $Controle.Tag.Linha; Dados = $Controle.Tag.Dados; Visita = $App.Visita }
+    if ($Controle -is [Windows.Controls.Primitives.ToggleButton]) {
+        $Item.Ligado = $Item.Estado -eq 'ligado'
+        $Controle.IsChecked = $Item.Ligado
+    }
+    if (-not (Test-PodeMudar)) { return }
+    $Controle.IsEnabled = $false
+    Start-Mudanca -Tipo chave -P @{ Id = $Item.Id; Ligar = $Ligar } -Contexto $contexto -Corpo {
+        param($P)
+        $r = Set-Chave -Id $P.Id -Ligar $P.Ligar
+        @{ Feito = $r; Estado = @(Get-EstadoTarefa -Ids $P.Id)[0] }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $c = $t.Contexto
+        $estado = if ($erro) { @{ Estado = 'desconhecido'; Motivo = 'Não deu para conferir se mudou' } } else { $fim.Estado }
+        Set-EstadoNoItem $c.Item $estado
+        foreach ($e in $Ligacao.Lido.chaves.Estados) { if ($e.Id -eq $c.Item.Id) { $e.Estado = $estado.Estado; $e.Bloqueado = $estado.Bloqueado; $e.Motivo = $estado.Motivo } }
+        Reset-Leitura historico
+        if ($c.Visita -eq $App.Visita) { Update-LinhaDeTarefa $c.Linha $c.Item $c.Dados } else { Update-TelaAtual $TelasDeAjustes }
+        if ($erro) { Show-Aviso $c.Item.Nome "Não deu para mudar: $erro" }
+        elseif ($fim.Feito.Resultado -notin 'mudou', 'jaestava') { Show-Aviso $c.Item.Nome $fim.Feito.Texto }
+    }
+}
+
+# Ação com botão (remover apps, ajustar o driver)
+function Start-AcaoReal($Item, $Botao) {
+    if (-not (Test-PodeMudar)) { return }
+    Set-BotaoEstado $Botao girando
+    $ponto = (Get-Preferencias -Caminho $Ligacao.Config).PontoRestauracao
+    Start-Mudanca -Tipo chave -P @{ Id = $Item.Id; Nome = $Item.Nome; Ponto = $ponto } -Contexto @{ Botao = $Botao; Nome = $Item.Nome } -Corpo {
+        param($P)
+        $r = @(Invoke-TTasks -Ids $P.Id -Label $P.Nome -RestorePoint:$P.Ponto -PassThru -Historico) | Where-Object { $_.Id -eq $P.Id } | Select-Object -Last 1
+        @{ Ok = [bool]$r.Ok; Mensagem = $r.Mensagem }
+    } -AoFim {
+        param($t, $fim, $erro)
+        Set-BotaoEstado $t.Contexto.Botao normal
+        Reset-Leitura historico
+        $texto = if ($erro) { "Não terminou: $erro" } elseif ($fim.Mensagem) { $fim.Mensagem } elseif ($fim.Ok) { 'Concluído' } else { 'Não terminou' }
+        Show-Aviso $t.Contexto.Nome $texto
+    }
+}
+
+# Só chega aqui depois da revisão confirmada
+function Start-ModoReal([string]$Modo, [string]$Nome) {
+    if (-not (Test-PodeMudar)) { return }
+    $tela = $App.Tela
+    $ids = @($Ligacao.Lido.chaves.Modos[$Modo])
+    $ponto = (Get-Preferencias -Caminho $Ligacao.Config).PontoRestauracao
+    $Ligacao.Aplicando = $tela
+    $Ligacao.Passo.modo = 'Aplicando…'
+    Start-Mudanca -Tipo modo -P @{ Ids = $ids; Nome = $Nome; Ponto = $ponto } -Contexto @{ Nome = $Nome } -AoRecado {
+        param($t, $m)
+        $Ligacao.Passo.modo = "$($m.Nome)… $($m.Pct)%"
+        if ($Ligacao.Legenda.modo) { $Ligacao.Legenda.modo.Text = $Ligacao.Passo.modo }
+    } -Corpo {
+        param($P, $Recados)
+        $r = @(Invoke-TTasks -Ids $P.Ids -Label "Modo $($P.Nome)" -RestorePoint:$P.Ponto -PassThru -Historico -OnProgress { param($pct, $passo) $Recados.Enqueue(@{ Pct = $pct; Nome = $passo }) })
+        @{ Total = $r.Count; Falhas = @($r | Where-Object { -not $_.Ok }).Count }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Aplicando = $null
+        $Ligacao.Passo.Remove('modo')
+        Reset-Leitura chaves, historico, limpar
+        Update-TelaAtual $TelasDeAjustes
+        $texto = if ($erro) { "Não terminou: $erro" } elseif ($fim.Falhas) { "$($fim.Falhas) de $($fim.Total) não deram certo: veja os registros." } else { 'Aplicado. Reinicie o PC para valer tudo.' }
+        Show-Aviso "Modo $($t.Contexto.Nome)" $texto
+        if ($Ligacao.Inicializacao) { Start-LeituraInicial }
+    }
+    Show-Tela $tela
+}
+
+# ------------------------------------------------------------ Jogos: equipamento e teste de FPS
+
+function Start-LeituraDosJogos {
+    Start-LeituraDeTela -Chave jogos -Corpo { Get-DadosDeJogos }
+}
+
+# A taxa do monitor não é trocada daqui: abre a tela do Windows
+function Get-EquipamentoDaTela($Lido) {
+    foreach ($e in $Lido.Equipamento) {
+        $i = @{ Id = $e.Id; Icone = $e.Icone; Texto = $e.Texto; Botao = $e.Botao }
+        if ($i.Id -eq 'hz' -and $i.Botao) { $i.Texto = "$($i.Texto) (vai até $($Lido.Monitor.HzMax) Hz)"; $i.Botao = 'Abrir configuração' }
+        $i
+    }
+    if ($Lido.Motivo) { @{ Id = 'semplaca'; Icone = 'info_20_regular'; Texto = "Placa de vídeo não verificada: $($Lido.Motivo)"; Botao = $null } }
+}
+
+function New-VistaDosJogos {
+    if ($Ligacao.Medindo) { New-Andamento 'Jogos' fps 'Preparando a medição…'; return }
+    $j = $Ligacao.Lido.jogos
+    if (-not $j) { Start-LeituraDosJogos }
+    New-VistaDosAjustes jogos 'Jogos' {
+        param($listas, $lido)
+        $j = $Ligacao.Lido.jogos
+        $equipamento = if (-not $j) { @{ Id = 'lendo'; Icone = 'developer_board_20_regular'; Texto = 'Lendo a placa de vídeo…'; Botao = $null } }
+            elseif ($j.Erro) { @{ Id = 'erro'; Icone = 'developer_board_20_regular'; Texto = "Placa de vídeo não verificada: $($j.Erro)"; Botao = $null } }
+            else { Get-EquipamentoDaTela $j }
+        $acoes = Get-AcoesDosAjustes
+        $acoes.Equipamento = { param($item) Invoke-Equipamento $item }
+        $dados = @{ Equipamento = @($equipamento); Principais = $listas.jogos.Principais; Extras = $listas.jogos.Extras; Acoes = $acoes
+                    Resumo = Get-ResumoDoModo 'Jogos' $lido }
+        New-TelaJogos -Dados $dados
+    }
+}
+
+function Invoke-Equipamento($Item) {
+    switch ($Item.Id) {
+        'driver' { & $Ligacao.Abrir $Ligacao.Lido.jogos.Placa.Link }
+        'hz' { & $Ligacao.Abrir 'ms-settings:display' }
+        'fps' { Confirm-FpsReal }
+    }
+}
+
+function Confirm-FpsReal {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Medir o FPS?' -Acao 'Medir' -AoConfirmar { Start-FpsReal } -Texto (
+        "Abra o jogo, num lugar que dê para repetir depois, e clique em Medir. Volte para o jogo: em 10 segundos começa a medição, de 30 segundos, com um aviso sonoro no começo e no fim.`n`n" +
+        'Na primeira vez o TurboPC baixa o medidor da Intel (PresentMon), que não mexe no jogo.')
+}
+
+# O medidor é o mesmo da 1.x; o que ele informa chega pela tabela de controle do trabalho
+function Start-FpsReal {
+    $p = @{ Medidor = $Ligacao.MedidorFps.ToString(); Parser = (Get-Item function:Get-FpsFromCsv).ScriptBlock.Ast.Extent.Text
+            Saida = Join-Path $env:TEMP "turbopc-fps-$PID.csv" }
+    $Ligacao.Medindo = $true
+    $Ligacao.Passo.fps = 'Preparando a medição…'
+    Start-Mudanca -Tipo fps -P $p -AoPasso {
+        param($t)
+        if ($t.Controle.FpsStatus) { $Ligacao.Passo.fps = $t.Controle.FpsStatus; if ($Ligacao.Legenda.fps) { $Ligacao.Legenda.fps.Text = $t.Controle.FpsStatus } }
+    } -Corpo {
+        param($P, $Recados, $Controle)
+        $null = & ([scriptblock]::Create($P.Medidor)) $Controle 10 30 $P.Saida (Find-Winget) $P.Parser
+        Remove-Item -LiteralPath $P.Saida -Force -ErrorAction SilentlyContinue
+        @{ Resultado = $Controle.FpsResult; Erro = $Controle.FpsError }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Medindo = $false
+        $Ligacao.Passo.Remove('fps')
+        if (-not $erro) { $erro = $fim.Erro }
+        Update-TelaAtual jogos
+        if ($erro -or -not $fim.Resultado) { Show-Aviso 'Não deu para medir o FPS' "$erro"; return }
+        $r = $fim.Resultado
+        $antes = @(Add-FpsHistory $r | Where-Object { $_.Game -eq $r.Game }) | Select-Object -Last 1
+        $texto = "$([int]$r.Avg) FPS em média, $([int]$r.Low1) no 1% mais baixo."
+        if ($antes) { $texto += " Na medição anterior: $([int]$antes.Avg) FPS. Até 3% de diferença é variação normal." }
+        Show-Aviso $r.Game $texto
+    }
+    Show-Tela jogos
+}
+
+# ------------------------------------------------------------ Programas
+
+function Start-LeituraDosProgramas {
+    Start-LeituraDeTela -Chave programas -ComBiblioteca -Limite 120 -Corpo {
+        $entradas = @(Get-EntradasDesinstalacao)
+        @{
+            Instalados = @(Get-ProgramasInstalados -Entradas $entradas)
+            Catalogo = @(Get-CatalogoDeProgramas -Instalados @($entradas | ForEach-Object { $_.DisplayName }))
+            Inicializacao = @(Get-ProgramasDeInicializacao)
+            EmUso = @(Get-ProgramasEmUso)
+        }
+    }
+}
+
+function New-VistaDosProgramas {
+    if ($Ligacao.Instalando) { New-Andamento 'Programas' programa 'Preparando…'; return }
+    $d = $Ligacao.Lido.programas
+    if (-not $d) { Start-LeituraDosProgramas; New-TelaSemDados 'Programas' programas; return }
+    if ($d.Erro) { New-TelaSemDados 'Programas' programas $d.Erro; return }
+    $pecas = @(New-TelaProgramas -Dados @{
+        Atualizacoes = $true; Instalados = $d.Instalados; Catalogo = $d.Catalogo; Inicializacao = $d.Inicializacao; EmUso = $d.EmUso
+        Acoes = @{
+            AtualizarTodos = { Confirm-Atualizar }
+            Instalar = { param($lista) Confirm-Instalar $lista }
+            Desinstalar = { param($item) Start-DesinstalacaoReal $item }
+            Encerrar = { param($item) Start-EncerramentoReal $item }
+            AlternarInicializacao = { param($item, $ligar, $chave) Start-InicializacaoReal $item $ligar $chave }
+        }
+    })
+    # redesenhar depois de uma ação não joga a pessoa de volta para a primeira aba
+    foreach ($e in $pecas) {
+        if ($e -is [Windows.Controls.TabControl]) {
+            $e.SelectedIndex = [int]$Ligacao.Aba
+            $e.add_SelectionChanged({ if ($_.OriginalSource -eq $this) { $Ligacao.Aba = $this.SelectedIndex } })
+        }
+        $e
+    }
+}
+
+function Confirm-Atualizar {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Atualizar todos os programas?' -Texto 'Feche os programas abertos antes. Pode demorar bastante e usa a internet.' -Acao 'Atualizar' -AoConfirmar {
+        Start-ProgramasReal upgrade @()
+    }
+}
+
+function Confirm-Instalar($Lista) {
+    if (-not (Test-PodeMudar)) { return }
+    $itens = @($Lista | ForEach-Object { @{ Name = $_.Nome; Winget = $_.Winget; Choco = $_.Choco; Source = $_.Source } })
+    if (-not $itens) { return }
+    Show-Confirmacao -Titulo "Instalar $($itens.Count) programa(s)?" -Texto "$(($itens | ForEach-Object { $_.Name }) -join ', ').`n`nPode demorar alguns minutos e usa a internet." -Acao 'Instalar' -Argumento $itens -AoConfirmar {
+        param($itens) Start-ProgramasReal install $itens
+    }
+}
+
+# Instalar e atualizar usam o mesmo trabalhador da 1.x (winget e, se a pessoa quiser, Chocolatey)
+function Start-ProgramasReal([string]$Acao, $Itens) {
+    $p = @{ Trabalhador = $Ligacao.Instalador.ToString(); Acao = $Acao; Itens = @($Itens); Choco = [bool](Get-Preferencias -Caminho $Ligacao.Config).Chocolatey }
+    $Ligacao.Instalando = $true
+    $Ligacao.Passo.programa = 'Preparando…'
+    Start-Mudanca -Tipo programa -P $p -AoPasso {
+        param($t)
+        if ($t.Controle.Current) { $Ligacao.Passo.programa = $t.Controle.Current; if ($Ligacao.Legenda.programa) { $Ligacao.Legenda.programa.Text = $t.Controle.Current } }
+    } -Corpo {
+        param($P, $Recados, $Controle)
+        $Controle.Queue = New-Object Collections.Concurrent.ConcurrentQueue[object]
+        $winget = Find-Winget
+        $choco = (Get-Command choco.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        if (-not $winget -and -not ($P.Choco -and $choco)) { return @{ SemWinget = $true } }
+        $null = & ([scriptblock]::Create($P.Trabalhador)) $Controle ([object[]]@($P.Itens)) $P.Acao $P.Choco $winget $choco $P.Log
+        @{ Ok = [int]$Controle.AppOk; Falhas = [int]$Controle.AppFail }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Instalando = $false
+        $Ligacao.Passo.Remove('programa')
+        Reset-Leitura programas
+        Update-TelaAtual programas
+        $texto = if ($erro) { "Não terminou: $erro" }
+            elseif ($fim.SemWinget) { 'O winget não foi encontrado neste PC. Instale o "Instalador de Aplicativo" pela Microsoft Store.' }
+            elseif ($fim.Falhas) { "$($fim.Falhas) não deu certo: veja os registros." }
+            else { 'Concluído' }
+        Show-Aviso 'Programas' $texto
+    }
+    Show-Tela programas
+}
+
+# A tela já pediu a confirmação; aqui só roda o desinstalador e confere se o programa saiu da lista
+function Start-DesinstalacaoReal($Item) {
+    if (-not (Test-PodeMudar)) { return }
+    Start-Mudanca -Tipo programa -P @{ Nome = $Item.Nome; Como = $Item.Desinstalar } -Contexto @{ Nome = $Item.Nome } -Corpo {
+        param($P)
+        $comando = Get-ComandoDeDesinstalacao $P.Como
+        if (-not $comando) { return @{ PeloWindows = $true } }
+        Invoke-Desinstalacao $comando
+        @{ Ficou = [bool](@(Get-ProgramasInstalados) | Where-Object { $_.Nome -eq $P.Nome }) }
+    } -AoFim {
+        param($t, $fim, $erro)
+        if ($fim.PeloWindows) { & $Ligacao.Abrir 'ms-settings:appsfeatures'; Show-Aviso $t.Contexto.Nome 'Este programa se desinstala pela tela do Windows, que foi aberta.'; return }
+        Reset-Leitura programas
+        Update-TelaAtual programas
+        $texto = if ($erro) { "Não deu para desinstalar: $erro" } elseif ($fim.Ficou) { 'O programa continua instalado. Se o desinstalador ainda estiver aberto, termine nele.' } else { 'Desinstalado' }
+        Show-Aviso $t.Contexto.Nome $texto
+    }
+}
+
+function Start-EncerramentoReal($Item) {
+    if (-not $Item.Encerravel -or -not (Test-PodeMudar)) { return }
+    Start-Mudanca -Tipo programa -P @{ Processo = $Item.Processo } -Contexto @{ Nome = $Item.Nome } -Corpo {
+        param($P) @{ Abertos = Invoke-Encerramento -Processo $P.Processo }
+    } -AoFim {
+        param($t, $fim, $erro)
+        Reset-Leitura programas
+        Update-TelaAtual programas
+        if ($erro) { Show-Aviso $t.Contexto.Nome "Não deu para encerrar: $erro" }
+        elseif ($fim.Abertos) { Show-Aviso $t.Contexto.Nome 'Ele continua aberto.' }
+    }
+}
+
+# ------------------------------------------------------------ Histórico
+
+function Start-LeituraDoHistorico {
+    Start-LeituraDeTela -Chave historico -ComBiblioteca -Corpo { Get-DiasDoHistorico }
+}
+
+function New-VistaDoHistorico {
+    if ($Ligacao.Desfazendo) { New-Andamento 'Histórico' desfazer 'Desfazendo…'; return }
+    $d = $Ligacao.Lido.historico
+    if (-not $d) { Start-LeituraDoHistorico; New-TelaSemDados 'Histórico' historico; return }
+    if ($d.Erro) { New-TelaSemDados 'Histórico' historico $d.Erro; return }
+    New-TelaHistorico -Dados @{
+        Dias = $d.Dias
+        Acoes = @{
+            Desfazer = { param($item) Start-DesfazerReal $item }
+            Relatorio = {
+                if ($Ligacao.Motores.Count) { Save-RelatorioReal }
+                else { Show-Aviso 'Verifique o PC primeiro' 'O relatório mostra o que a verificação encontrou.' }
+            }
+            Restauracao = { & $Ligacao.Abrir "$env:windir\System32\rstrui.exe" }
+        }
+    }
+}
+
+function Start-DesfazerReal($Item) {
+    if (-not (Test-PodeMudar)) { return }
+    $Ligacao.Desfazendo = $true
+    $Ligacao.Passo.desfazer = 'Desfazendo…'
+    Start-Mudanca -Tipo desfazer -P @{ Arquivo = $Item.Arquivo } -Contexto @{ Nome = $Item.Texto } -Corpo {
+        param($P)
+        $null = Undo-TRun -File $P.Arquivo
+        @{ Desfeito = [bool](Get-Content -LiteralPath $P.Arquivo -Raw -Encoding UTF8 | ConvertFrom-Json).Undone }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Desfazendo = $false
+        $Ligacao.Passo.Remove('desfazer')
+        Reset-Leitura historico, chaves, programas
+        Update-TelaAtual historico
+        $texto = if ($erro) { "Não deu para desfazer: $erro" } elseif ($fim.Desfeito) { 'Desfeito. Reinicie o PC para valer tudo.' } else { 'Não foi desfeito: veja os registros.' }
+        Show-Aviso $t.Contexto.Nome $texto
+        if ($Ligacao.Inicializacao) { Start-LeituraInicial }
+    }
+    Show-Tela historico
+}
+
+# ------------------------------------------------------------ Configurações
+
+function Set-TemaEscolhido([string]$Tema) {
+    Set-Tema $(if ($Tema -eq 'windows') { Get-TemaDoWindows } else { $Tema })
+}
+
+# O que a pessoa escolheu vale ao abrir
+function Set-PreferenciasNaJanela {
+    $p = Get-Preferencias -Caminho $Ligacao.Config
+    Set-TemaEscolhido $p.Tema
+    if ($p.ModoLeve) { $App.Leve = $true }
+}
+
+# Grava e diz se gravou; a chave só fica onde a pessoa deixou quando o arquivo foi salvo
+function Save-Escolha([string]$Nome, $Valor, $Controle) {
+    if (Set-Preferencia -Nome $Nome -Valor $Valor -Caminho $Ligacao.Config) { return $true }
+    if ($Controle) { $Controle.IsChecked = -not $Valor }
+    Show-Aviso 'Não deu para salvar' 'A escolha vale só enquanto o TurboPC estiver aberto.'
+    $false
+}
+
+function New-VistaDaConfig {
+    $p = Get-Preferencias -Caminho $Ligacao.Config
+    New-TelaConfig -Dados @{
+        Tema = $p.Tema; ModoLeve = $p.ModoLeve; PontoRestauracao = $p.PontoRestauracao; Chocolatey = $p.Chocolatey; Versao = $AppVersion
+        Leitor = [bool]($Ligacao.PastaLeitor -and (Test-Path -LiteralPath $Ligacao.PastaLeitor))
+        Acoes = @{
+            Tema = { param($tema) Set-TemaEscolhido $tema; $null = Save-Escolha Tema $tema }
+            ModoLeve = { param($v, $c) if (Save-Escolha ModoLeve $v $c) { $App.Leve = $v -or (Test-ModoLeve) } }
+            PontoRestauracao = { param($v, $c) $null = Save-Escolha PontoRestauracao $v $c }
+            Chocolatey = { param($v, $c) $null = Save-Escolha Chocolatey $v $c }
+            CriarPonto = { Confirm-Ponto }
+            ProcurarAtualizacao = { Start-ProcuraDeAtualizacao }
+            AbrirRegistros = {
+                $pasta = Join-Path $env:ProgramData 'TurboPC\logs'
+                if (Test-Path -LiteralPath $pasta) { & $Ligacao.Abrir $pasta } else { Show-Aviso 'Registros' 'Ainda não há registros neste PC.' }
+            }
+            RemoverLeitor = { Confirm-RemoverLeitor }
+        }
+    }
+}
+
+function Confirm-Ponto {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Criar um ponto de restauração?' -Texto 'O Windows guarda como o sistema está agora. Pode levar alguns minutos.' -Acao 'Criar' -AoConfirmar {
+        Start-Mudanca -Tipo ponto -Corpo {
+            New-TRestorePoint
+            $ultimo = Get-ComputerRestorePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.ConvertToDateTime($_.CreationTime) } | Sort-Object -Descending | Select-Object -First 1
+            @{ Quando = $ultimo }
+        } -AoFim {
+            param($t, $fim, $erro)
+            $texto = if (-not $erro -and $fim.Quando -and ((Get-Date) - $fim.Quando).TotalHours -lt 24) { "Há um ponto de restauração de $($fim.Quando.ToString('dd/MM HH:mm'))." }
+                     else { 'Não deu para criar o ponto de restauração: veja os registros.' }
+            Show-Aviso 'Ponto de restauração' $texto
+        }
+    }
+}
+
+# A consulta e a troca do .exe são as da 1.x; o aviso e a confirmação são desta janela.
+# -AoAbrir: a conferência de quando o programa abre, calada quando não há nada novo.
+function Start-ProcuraDeAtualizacao([switch]$AoAbrir) {
+    if ($Ligacao.Procurando) { return }
+    $Ligacao.Procurando = $true
+    $p = @{ Trabalhador = $Ligacao.Procurador.ToString(); Repo = $UpdateRepo }
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite 40 -P $p -Contexto @{ Calada = [bool]$AoAbrir } -Corpo {
+        param($P, $Recados, $Controle)
+        $null = & ([scriptblock]::Create($P.Trabalhador)) $Controle $P.Repo
+        @{ Info = $Controle.UpdateInfo; Erro = $Controle.UpdateError }
+    } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.Procurando = $false
+        if ($App.Confirmacao) { return }
+        $nova = $false
+        try { $nova = [version]$fim.Info.Version -gt [version]$AppVersion } catch {}
+        if ($nova) { Confirm-Atualizacao $fim.Info }
+        elseif ($t.Contexto.Calada) { return }
+        elseif ($fim.Info) { Show-Aviso 'Atualização' "Você já está na versão mais nova ($AppVersion)." }
+        else { Show-Aviso 'Atualização' 'Não deu para procurar agora. Confira a internet.' }
+    }
+}
+
+function Confirm-Atualizacao($Info) {
+    $alvos = @(if ($Ligacao.Exe) { Get-AlvosDaAtualizacao $Info (Split-Path $Ligacao.Exe) })
+    $titulo = "Versão $($Info.Version) disponível"
+    # rodando pelo .ps1, ou com o arquivo renomeado, não há o que trocar: abre a página
+    if (-not $alvos) {
+        Show-Confirmacao -Titulo $titulo -Texto 'Abra a página para baixar.' -Acao 'Abrir a página' -Argumento $Info.Url -AoConfirmar { param($url) & $Ligacao.Abrir $url }
+        return
+    }
+    $notas = ("$($Info.Notes)" -replace '\r', '').Trim()
+    if ($notas.Length -gt 700) { $notas = $notas.Substring(0, 700) + '…' }
+    $texto = "Você tem a $AppVersion. O TurboPC baixa a nova, fecha e abre de novo sozinho."
+    if ($notas) { $texto += "`n`nO que mudou:`n$notas" }
+    Show-Confirmacao -Titulo $titulo -Texto $texto -Acao 'Atualizar' -Argumento @{ Info = $Info; Alvos = $alvos } -AoConfirmar {
+        param($c) Start-AtualizacaoReal $c.Info $c.Alvos
+    }
+}
+
+function Start-AtualizacaoReal($Info, $Alvos) {
+    $p = @{ Trocar = ${function:Update-Executaveis}.ToString(); Info = $Info; Alvos = @($Alvos); Baixar = "$($Ligacao.Baixar)" }
+    Show-Aviso 'Atualizando' 'Baixando a versão nova. O TurboPC abre de novo quando terminar.'
+    $null = Start-Trabalho -Tipo atualizacao -P $p -Corpo {
+        param($P)
+        $mais = @{}
+        if ($P.Baixar) { $mais.Baixar = [scriptblock]::Create($P.Baixar) }
+        & ([scriptblock]::Create($P.Trocar)) -Info $P.Info -Alvos $P.Alvos @mais
+    } -AoFim {
+        param($t, $fim, $erro)
+        if ($erro) { $fim = @{ Ok = $false; Texto = $erro } }
+        Close-Confirmacao
+        if (-not $fim.Ok) { Show-Aviso 'A atualização não foi feita' "$($fim.Texto)`n`nO TurboPC continua na versão atual."; return }
+        try { & $Ligacao.Abrir $Ligacao.Exe; $App.Janela.Close() }
+        catch { Show-Aviso 'Atualizado' 'Feche o TurboPC e abra de novo.' }
+    }
+}
+
+function Confirm-RemoverLeitor {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Remover o leitor de temperatura?' -Texto 'A temperatura do processador deixa de ser medida.' -Acao 'Remover' -AoConfirmar {
+        Start-Mudanca -Tipo leitor -Corpo { Uninstall-LeitorTemperatura } -AoFim {
+            param($t, $fim, $erro)
+            if ($erro) { $fim = @{ Ok = $false; Texto = "Não deu para remover: $erro" } }
+            Update-TelaAtual config
+            Show-Aviso 'Leitor de temperatura' $fim.Texto
+        }
+    }
+}
+
+# o teste de FPS é o da 1.x
+# ---------------------------------------------------------------- teste de FPS (PresentMon, da Intel)
+# O PresentMon lê os quadros pelo próprio Windows (ETW): não toca no jogo, então não mexe com anti-cheat.
+$Global:FpsFile = Join-Path $env:ProgramData 'TurboPC\fps.json'
+
+# Analisa o CSV do PresentMon (colunas 1.x): pega o programa com mais quadros e calcula FPS médio e 1% baixo
+function Get-FpsFromCsv([string]$Path) {
+    $rows = @(Import-Csv -LiteralPath $Path)
+    if (-not $rows) { return $null }
+    $col = @('MsBetweenPresents', 'FrameTime') | Where-Object { $rows[0].PSObject.Properties.Name -contains $_ } | Select-Object -First 1
+    if (-not $col) { return $null }
+    $skip = '^(dwm|explorer|TurboPC.*|PresentMon.*|powershell|chrome|msedge|firefox|opera|brave|Discord|Spotify|steamwebhelper|EpicWebHelper|ShellExperienceHost|SearchHost|StartMenuExperienceHost|TextInputHost)\.exe$'
+    $g = $rows | Where-Object { $_.Application -and $_.Application -notmatch $skip } | Group-Object Application | Sort-Object Count -Descending | Select-Object -First 1
+    if (-not $g) { return $null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $ms = @($g.Group | ForEach-Object { $v = 0.0; if ([double]::TryParse($_.$col, [Globalization.NumberStyles]::Float, $inv, [ref]$v)) { $v } } | Where-Object { $_ -gt 0 -and $_ -lt 1000 } | Sort-Object)
+    if ($ms.Count -lt 30) { return $null }
+    $sum = [double](($ms | Measure-Object -Sum).Sum)
+    $p99 = $ms[[int][math]::Floor(0.99 * ($ms.Count - 1))]
+    [pscustomobject]@{
+        Game = ($g.Name -replace '\.exe$', '' -replace '(-Win64)?-Shipping$', '' -replace '_x64$', '')
+        Exe = $g.Name; Avg = [math]::Round(1000.0 * $ms.Count / $sum, 1); Low1 = [math]::Round(1000.0 / $p99, 1)
+        Frames = $ms.Count; Seconds = [math]::Round($sum / 1000, 1); Date = (Get-Date).ToString('s')
+    }
+}
+
+$fpsWorker = {
+    param($sync, $Delay, $Seconds, $OutFile, $Winget, $Parser)
+    function Find-PresentMon {
+        foreach ($root in "$env:ProgramFiles\WinGet\Packages", "$env:LOCALAPPDATA\Microsoft\WinGet\Packages") {
+            $f = Get-ChildItem -Path $root -Filter 'PresentMon*.exe' -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Service' } | Select-Object -First 1
+            if ($f) { return $f.FullName }
+        }
+        $null
+    }
+    function Run-Hidden([string]$Exe, [string]$Arguments) {
+        $psi = New-Object Diagnostics.ProcessStartInfo $Exe, $Arguments
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        [pscustomobject]@{ Proc = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
+    }
+    try {
+        . ([scriptblock]::Create($Parser))
+        $exe = Find-PresentMon
+        if (-not $exe) {
+            if (-not $Winget) { $sync.FpsError = 'O medidor precisa do winget para ser baixado. Veja a aba Programas > Instalar programas.'; return }
+            $sync.FpsStatus = 'Baixando o medidor de FPS da Intel (só na primeira vez)...'
+            $base = 'install --id Intel.PresentMon.Console -e --source winget --silent --accept-package-agreements --accept-source-agreements'
+            $j = Run-Hidden $Winget "$base --scope machine --disable-interactivity"; $j.Proc.WaitForExit()
+            $exe = Find-PresentMon
+            if (-not $exe) { $j = Run-Hidden $Winget $base; $j.Proc.WaitForExit(); $exe = Find-PresentMon }
+            if (-not $exe) { $sync.FpsError = 'Não foi possível baixar o medidor (PresentMon). Confira a internet e tente de novo.'; return }
+        }
+        for ($i = [int]$Delay; $i -gt 0; $i--) { $sync.FpsStatus = "Volte para o jogo: a medição começa em $i s"; Start-Sleep -Seconds 1 }
+        [System.Media.SystemSounds]::Exclamation.Play()
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        $args2 = "--output_file `"$OutFile`" --timed $Seconds --terminate_after_timed --stop_existing_session --no_console_stats --v1_metrics --session_name TurboPC_FPS"
+        $j = Run-Hidden $exe $args2
+        $t0 = [datetime]::Now
+        while (-not $j.Proc.HasExited) {
+            $left = [int]($Seconds - ([datetime]::Now - $t0).TotalSeconds)
+            $sync.FpsStatus = if ($left -gt 0) { "Medindo o FPS... faltam $left s (continue jogando)" } else { 'Terminando a medição...' }
+            if (([datetime]::Now - $t0).TotalSeconds -gt $Seconds + 40) { try { $j.Proc.Kill() } catch {}; break }
+            Start-Sleep -Milliseconds 500
+        }
+        [System.Media.SystemSounds]::Asterisk.Play()
+        if (-not (Test-Path -LiteralPath $OutFile)) {
+            $err = "$($j.Err.Result) $($j.Out.Result)".Trim()
+            $sync.FpsError = "O medidor não gerou resultado. $(if ($err) { $err.Substring(0, [math]::Min(300, $err.Length)) })"
+            return
+        }
+        $r = Get-FpsFromCsv $OutFile
+        if (-not $r) { $sync.FpsError = 'Nenhum jogo foi detectado durante a medição. Deixe o jogo aberto e na tela (não minimizado) enquanto mede.'; return }
+        $sync.FpsResult = $r
+    } catch {
+        $sync.FpsError = $_.Exception.Message
+    } finally {
+        $sync.FpsDone = $true
+    }
+}
+
+function Get-FpsHistory {
+    # no PowerShell 5 o ConvertFrom-Json devolve a lista inteira como um item só: o ForEach-Object desmonta
+    try { if (Test-Path $Global:FpsFile) { return @(Get-Content $Global:FpsFile -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ }) } } catch {}
+    @()
+}
+
+# Guarda a medição nova e devolve as anteriores
+function Add-FpsHistory($r) {
+    $hist = @(Get-FpsHistory)
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $Global:FpsFile) -Force | Out-Null
+        ConvertTo-Json -InputObject @(@($hist) + @($r) | Select-Object -Last 100) -Depth 3 | Set-Content -Path $Global:FpsFile -Encoding UTF8
+    } catch {}
+    $hist
+}
+
+function Start-FpsTest {
+    if ($sync.UpdateBusy -and $sync.UpdateDone) { Complete-UpdateCheck }
+    if ($sync.FpsBusy) { return }
+    $msg = "Como funciona:`n`n1. Abra o jogo e vá para um lugar que dê para repetir depois (no Valorant, o The Range).`n2. Clique em OK e volte para o jogo.`n3. Em 10 segundos começa a medição, que dura 30 segundos. Você ouve um aviso sonoro no começo e no fim.`n4. Continue jogando normalmente nesse tempo.`n`nMeça antes e depois de otimizar, no mesmo lugar, para comparar. Na primeira vez o TurboPC baixa o medidor da Intel (PresentMon)."
+    if ((Show-Msg $msg 'OKCancel' 'Information') -ne 'OK') { return }
+    $sync.FpsBusy = $true; $sync.FpsDone = $false; $sync.FpsResult = $null; $sync.FpsError = $null; $sync.FpsStatus = 'Preparando...'
+    $ui.BtnFps.IsEnabled = $false
+    $parser = (Get-Item function:Get-FpsFromCsv).ScriptBlock.Ast.Extent.Text
+    $out = Join-Path $env:ProgramData 'TurboPC\fps_ultima_medicao.csv'
+    New-Item -ItemType Directory -Path (Split-Path $out) -Force | Out-Null
+    $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+    $ps = [powershell]::Create(); $ps.Runspace = $rs
+    [void]$ps.AddScript($fpsWorker.ToString()).AddArgument($sync).AddArgument(10).AddArgument(30).AddArgument($out).AddArgument((Find-Winget)).AddArgument($parser)
+    $script:fpsJob = @{ PS = $ps; H = $ps.BeginInvoke() }
+}
+
+function Complete-FpsTest {
+    $sync.FpsBusy = $false
+    try { [void]$script:fpsJob.PS.EndInvoke($script:fpsJob.H); $script:fpsJob.PS.Runspace.Dispose(); $script:fpsJob.PS.Dispose() } catch {}
+    $ui.BtnFps.IsEnabled = $true
+    if ($sync.FpsError -or -not $sync.FpsResult) {
+        $ui.FpsInfo.Text = "Não deu para medir: $($sync.FpsError)"
+        $ui.StatusText.Text = 'Teste de FPS não concluído.'
+        return
+    }
+    $r = $sync.FpsResult
+    $hist = @(Add-FpsHistory $r)
+    Write-TLog ("Teste de FPS: {0} | média {1} | 1% baixo {2} | {3} quadros em {4} s" -f $r.Game, $r.Avg, $r.Low1, $r.Frames, $r.Seconds) 'OK'
+    $ui.StatusText.Text = "Teste de FPS concluído: $($r.Game), $([int]$r.Avg) FPS."
+    Render-FpsResult $r $hist
+}
+
+# Mostra o resultado e compara com a medição anterior do mesmo jogo; se caiu depois de uma otimização, oferece desfazer
+function Render-FpsResult($r, $hist) {
+    $ui.FpsResult.Children.Clear()
+    $prev = @($hist | Where-Object { $_.Game -eq $r.Game -and [datetime]$_.Date -lt [datetime]$r.Date }) | Select-Object -Last 1
+    $line = "<StackPanel xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" Orientation=""Horizontal"" Margin=""0,2,0,0""><TextBlock Text=""$(Esc $r.Game)"" FontSize=""13"" Foreground=""#8A91A3"" VerticalAlignment=""Bottom"" Margin=""0,0,14,3""/><TextBlock Text=""$([int]$r.Avg)"" FontSize=""30"" FontWeight=""Bold"" Foreground=""White""/><TextBlock Text="" FPS médio"" FontSize=""13"" Foreground=""#C9CFDB"" VerticalAlignment=""Bottom"" Margin=""4,0,18,5""/><TextBlock Text=""$([int]$r.Low1)"" FontSize=""20"" FontWeight=""SemiBold"" Foreground=""#E6E8EE"" VerticalAlignment=""Bottom"" Margin=""0,0,0,2""/><TextBlock Text="" no 1% mais baixo"" FontSize=""13"" Foreground=""#8A91A3"" VerticalAlignment=""Bottom"" Margin=""4,0,0,5""/></StackPanel>"
+    [void]$ui.FpsResult.Children.Add([Windows.Markup.XamlReader]::Parse($line))
+
+    $text = ''; $color = '#8A91A3'; $undoRun = $null
+    if (-not $prev) {
+        $text = 'Primeira medição deste jogo. Depois de otimizar, meça de novo no mesmo lugar para comparar.'
+    } else {
+        $diff = 100.0 * ($r.Avg - $prev.Avg) / [math]::Max(1.0, $prev.Avg)
+        $run = @(Get-UndoRuns | Where-Object { -not $_.Undone -and [datetime]$_.Date -gt [datetime]$prev.Date -and [datetime]$_.Date -lt [datetime]$r.Date }) | Select-Object -First 1
+        $what = if ($run) { "depois da otimização '$($run.Label)' de $(([datetime]$run.Date).ToString('dd/MM HH:mm'))" } else { "comparado com a medição de $(([datetime]$prev.Date).ToString('dd/MM HH:mm'))" }
+        $nums = "$([int]$prev.Avg) → $([int]$r.Avg) FPS ($('{0:+0.0;-0.0}' -f $diff)%)"
+        if ($diff -ge 3) { $text = "Melhorou: $nums $what."; $color = '#4ADE80' }
+        elseif ($diff -gt -3) { $text = "Ficou igual: $nums $what. Até 3% para cima ou para baixo é variação normal entre medições."; $color = '#C9CFDB' }
+        elseif ($diff -gt -6) { $text = "Caiu um pouco: $nums $what. Pode ser variação; meça de novo no mesmo lugar para confirmar."; $color = '#F5A524' }
+        else { $text = "O FPS caiu: $nums $what."; $color = '#F87171'; $undoRun = $run }
+    }
+    # jogo travado no limite de FPS (V-Sync ou limite do próprio jogo): a comparação perde o sentido
+    $caps = @(30, 60, 75, 120, 144, 165, 240, 360) + @($script:MonitorHz | Where-Object { $_ })
+    $cap = $caps | Where-Object { [math]::Abs($r.Avg - $_) -le ($_ * 0.02) } | Select-Object -First 1
+    if ($cap) { $text += " Parece que o jogo está limitado em $cap FPS (V-Sync ou limite do jogo): para comparar o desempenho, tire o limite antes de medir." }
+    $tb = New-Object Windows.Controls.TextBlock
+    $tb.Text = $text; $tb.Foreground = $color; $tb.FontSize = 12.8; $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,6,0,0'
+    [void]$ui.FpsResult.Children.Add($tb)
+    if ($undoRun) {
+        $b = New-Object Windows.Controls.Button
+        $b.Style = $window.FindResource('Btn'); $b.Background = '#B4374A'; $b.HorizontalAlignment = 'Left'; $b.Margin = '0,10,0,0'; $b.Padding = '14,8'
+        $b.Content = "Desfazer a otimização '$($undoRun.Label)'"
+        $b.Tag = $undoRun
+        $b.Add_Click({ param($s) Invoke-Undo $s.Tag })
+        [void]$ui.FpsResult.Children.Add($b)
+    }
+    $ui.FpsInfo.Text = "Medido em $(([datetime]$r.Date).ToString("dd/MM 'às' HH:mm")): $($r.Frames) quadros em $($r.Seconds) s."
+}
+
+# instalar programas também
+# o catálogo ($AppCatalog) fica em src\dados\base.ps1
+$appWorker = {
+    param($sync, $apps, $action, $useChoco, $winget, $choco, $logFile)
+    function Log([string]$Message, [string]$Level = 'INFO') {
+        $line = '[{0}] {1,-4} {2}' -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
+        try { Add-Content -Path $logFile -Value $line -Encoding UTF8 } catch {}
+        $sync.Queue.Enqueue($line)
+    }
+    # roda sem abrir janela e joga a saída no log, sem as barras de progresso
+    function Run([string]$Exe, [string]$Arguments) {
+        $psi = New-Object Diagnostics.ProcessStartInfo $Exe, $Arguments
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $p = [Diagnostics.Process]::Start($psi)
+        $err = $p.StandardError.ReadToEndAsync()
+        while ($null -ne ($line = $p.StandardOutput.ReadLine())) {
+            $t = $line.Trim()
+            if ($t.Length -lt 3 -or $t -match '[█▒]|^[-\\|/]+$|\d+(\.\d+)?\s*[KMG]B\s*/\s*\d') { continue }
+            Log "    $t"
+        }
+        $p.WaitForExit()
+        if ($err.Result.Trim()) { Log "    $($err.Result.Trim())" 'WARN' }
+        return $p.ExitCode
+    }
+    function Run-Winget([string]$Arguments) {
+        $c = Run $winget "$Arguments --accept-source-agreements --disable-interactivity"
+        # winget antigo não conhece --disable-interactivity
+        if ($c -eq -1978335230) { $c = Run $winget "$Arguments --accept-source-agreements" }
+        return $c
+    }
+    $okCodes = 0, 3010, 1641, -1978335189, -1978335135   # sucesso, pedir reinício, já instalado/atualizado
+    $ok = 0; $fail = 0
+    try {
+        if ($action -eq 'upgrade') {
+            if ($winget) {
+                $sync.Current = 'Atualizando programas pelo winget...'
+                Log '> Atualizando todos os programas (winget)' 'STEP'
+                $c = Run-Winget 'upgrade --all --silent --accept-package-agreements'
+                if ($okCodes -contains $c) { $ok++; Log '  winget: atualização concluída' 'OK' } else { $fail++; Log "  winget terminou com código $c" 'WARN' }
+            }
+            if ($useChoco -and $choco) {
+                $sync.Progress = 50
+                $sync.Current = 'Atualizando programas pelo Chocolatey...'
+                Log '> Atualizando todos os programas (Chocolatey)' 'STEP'
+                $c = Run $choco 'upgrade all -y --no-progress'
+                if ($okCodes -contains $c) { $ok++; Log '  Chocolatey: atualização concluída' 'OK' } else { $fail++; Log "  Chocolatey terminou com código $c" 'WARN' }
+            }
+        } else {
+            $verb = if ($action -eq 'uninstall') { 'Desinstalando' } else { 'Instalando' }
+            for ($i = 0; $i -lt $apps.Count; $i++) {
+                $a = $apps[$i]
+                $sync.Progress = [int](100 * $i / $apps.Count)
+                $sync.Current = "$verb $($a.Name) ($($i + 1) de $($apps.Count))"
+                Log "> $verb $($a.Name)" 'STEP'
+                $done = $false
+                if ($winget -and $a.Winget) {
+                    if ($action -eq 'uninstall') { $c = Run-Winget "uninstall --id $($a.Winget) -e --silent" }
+                    else {
+                        # para todos os usuários do PC: com a senha de admin do técnico, "só para este usuário" instalaria na conta do técnico
+                        $install = "install --id $($a.Winget) -e --source $($a.Source) --silent --accept-package-agreements"
+                        $c = Run-Winget "$install --scope machine"
+                        if ($okCodes -notcontains $c) { Log '  o programa não instala para todos os usuários; tentando só para este usuário...'; $c = Run-Winget $install }
+                    }
+                    if ($okCodes -contains $c) { $done = $true } else { Log "  winget não conseguiu (código $c)" 'WARN' }
+                }
+                if (-not $done -and $useChoco -and $a.Choco) {
+                    if (-not $choco -and (Test-Path "$env:ProgramData\chocolatey\bin\choco.exe")) { $choco = "$env:ProgramData\chocolatey\bin\choco.exe" }
+                    if ($choco) {
+                        Log '  tentando pelo Chocolatey...'
+                        $c = Run $choco "$(if ($action -eq 'uninstall') { 'uninstall' } else { 'install' }) $($a.Choco) -y --no-progress"
+                        if ($okCodes -contains $c) { $done = $true } else { Log "  Chocolatey não conseguiu (código $c)" 'WARN' }
+                    }
+                }
+                if ($done) { $ok++; Log "  $($a.Name): pronto" 'OK' } else { $fail++; Log "  $($a.Name): não foi possível" 'ERRO' }
+            }
+        }
+    } catch {
+        Log "Erro: $($_.Exception.Message)" 'ERRO'
+    } finally {
+        $sync.AppOk = $ok; $sync.AppFail = $fail
+        $sync.Progress = 100
+        $sync.Done = $true
+    }
+}
+# e procurar versão nova
+# ---------------------------------------------------------------- atualização (releases do GitHub)
+# O GitHub Actions publica os .exe a cada tag de versão.
+$UpdateRepo = 'williamesquilino/TurboPC'
+
+$updateWorker = {
+    param($sync, $Repo)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $rel = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'TurboPC' }
+        $sync.UpdateInfo = [pscustomobject]@{
+            Version = ($rel.tag_name -replace '^v', ''); Notes = "$($rel.body)"; Url = $rel.html_url
+            Assets = @($rel.assets | ForEach-Object { [pscustomobject]@{ Name = $_.name; Url = $_.browser_download_url; Size = [int64]$_.size; Digest = "$($_.digest)" } })
+        }
+    } catch {
+        $sync.UpdateError = $_.Exception.Message
+    } finally {
+        $sync.UpdateDone = $true
+    }
+}
+
+function Test-VersaoNova($Info, [string]$Atual) {
+    try { [version]$Info.Version -gt [version]$Atual } catch { $false }
+}
+
+# Os .exe desta pasta que a release também publica
+function Get-AlvosDaAtualizacao($Info, [string]$Pasta) {
+    @(Get-ChildItem -LiteralPath $Pasta -Filter 'TurboPC*.exe' -ErrorAction SilentlyContinue | Where-Object { @($Info.Assets.Name) -contains $_.Name })
+}
+
+# Baixa, confere o SHA-256 e troca os arquivos, sem tocar em tela nenhuma. Falhou: os atuais continuam.
+function Update-Executaveis {
+    param($Info, [object[]]$Alvos,
+          [scriptblock]$Baixar = { param($url, $destino) Invoke-WebRequest -Uri $url -OutFile $destino -UseBasicParsing -TimeoutSec 120 -Headers @{ 'User-Agent' = 'TurboPC' } })
+    $done = @()
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        foreach ($t in $Alvos) {
+            $a = $Info.Assets | Where-Object Name -eq $t.Name | Select-Object -First 1
+            $new = "$($t.FullName).new"
+            $null = & $Baixar $a.Url $new
+            if ($a.Digest -match '^sha256:([0-9a-fA-F]{64})$' -and (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $Matches[1].ToUpper()) {
+                throw "o arquivo $($t.Name) chegou diferente do publicado (SHA-256 não confere)"
+            }
+            $done += $t
+        }
+        foreach ($t in $done) {
+            Remove-Item -LiteralPath "$($t.FullName).old" -Force -ErrorAction SilentlyContinue
+            Rename-Item -LiteralPath $t.FullName -NewName "$($t.Name).old" -ErrorAction Stop
+            Rename-Item -LiteralPath "$($t.FullName).new" -NewName $t.Name -ErrorAction Stop
+        }
+        @{ Ok = $true; Trocados = $done.Count }
+    } catch {
+        $motivo = $_.Exception.Message
+        # parou no meio da troca: o antigo volta para o lugar
+        foreach ($t in $done) {
+            if (-not (Test-Path -LiteralPath $t.FullName) -and (Test-Path -LiteralPath "$($t.FullName).old")) { Rename-Item -LiteralPath "$($t.FullName).old" -NewName $t.Name -ErrorAction SilentlyContinue }
+        }
+        foreach ($t in $Alvos) { Remove-Item -LiteralPath "$($t.FullName).new" -Force -ErrorAction SilentlyContinue }
+        @{ Ok = $false; Texto = $motivo }
+    }
+}
+
+function Remove-SobraDeAtualizacao([string]$Pasta) {
+    Remove-Item -Path (Join-Path $Pasta 'TurboPC*.exe.old') -Force -ErrorAction SilentlyContinue
+}
+
+function Find-VersaoPublicada {
+    $resposta = @{}
+    $null = & $updateWorker $resposta $UpdateRepo
+    $resposta.UpdateInfo
+}
+
+# -Atualizar: devolve o código de saída
+function Invoke-ModoAtualizar {
+    param([string]$Atual, [string]$Pasta, [bool]$Compilado, [scriptblock]$Procurar = { Find-VersaoPublicada }, [scriptblock]$Baixar)
+    $info = & $Procurar
+    if (-not $info) { Write-Host 'Não deu para procurar atualização. Confira a internet.'; return 1 }
+    if (-not (Test-VersaoNova $info $Atual)) { Write-Host "Você já está na versão mais nova ($Atual)."; return 0 }
+    if (-not $Compilado) { Write-Host "Tem a versão $($info.Version): baixe em $($info.Url)"; return 0 }
+    $alvos = @(Get-AlvosDaAtualizacao $info $Pasta)
+    if (-not $alvos) { Write-Host 'Nenhum .exe do TurboPC desta versão está na pasta.'; return 1 }
+    $mais = @{}
+    if ($Baixar) { $mais.Baixar = $Baixar }
+    $r = Update-Executaveis $info $alvos @mais
+    if (-not $r.Ok) { Write-Host "A atualização não foi feita: $($r.Texto)"; return 1 }
+    Write-Host "Atualizado para a versão $($info.Version)."
+    0
+}
+$AcoesLibrary = {
+
+    # Como rodar o desinstalador; $null quando a tela deve mandar a pessoa para o Windows.
+    # Programa "só deste usuário" nunca roda daqui: o comando dele pode ser trocado sem administrador, e aqui há um.
+    function Get-ComandoDeDesinstalacao($Como) {
+        if (-not $Como -or $Como.DoUsuario) { return }
+        if ($Como.Msi -and $Como.Chave -match '^\{[0-9A-Fa-f-]{36}\}$') {
+            return @{ Arquivo = "$env:windir\System32\msiexec.exe"; Argumentos = "/x $($Como.Chave) /norestart" }
+        }
+        $linha = if ($Como.Silencioso) { $Como.Silencioso } else { $Como.Comando }
+        if ($linha -match '^\s*"([^"]+)"\s*(.*)$' -or $linha -match '^\s*(.+?\.exe)(?:\s+(.*))?$') {
+            return @{ Arquivo = $Matches[1]; Argumentos = "$($Matches[2])" }
+        }
+    }
+
+    function Invoke-Desinstalacao($Comando) {
+        $p = @{ FilePath = $Comando.Arquivo; Wait = $true }
+        if ($Comando.Argumentos) { $p.ArgumentList = $Comando.Argumentos }
+        Start-Process @p -ErrorAction Stop
+    }
+
+    # Só os processos desta sessão e de fora da pasta do Windows; devolve quantos continuam abertos
+    function Invoke-Encerramento {
+        param([Parameter(Mandatory)][string]$Processo,
+              [scriptblock]$Ler = { param($n) Get-Process -Name $n -ErrorAction SilentlyContinue },
+              [scriptblock]$Parar = { param($p) Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue })
+        $sessao = (Get-Process -Id $PID).SessionId
+        $meus = { @(& $Ler $Processo | Where-Object { $_.Id -ne $PID -and $_.SessionId -eq $sessao -and $_.Path -and $_.Path -notlike "$env:windir\*" }) }
+        foreach ($p in & $meus) { & $Parar $p }
+        Start-Sleep -Milliseconds 600
+        @(& $meus).Count
+    }
+}
+. $AcoesLibrary
 
 # dados das telas: também vão como texto para as outras threads
 # ---------------------------------------------------------------- dados das telas
@@ -11981,7 +13021,7 @@ else {
         New-Item -ItemType Directory -Path $pastaLog -Force | Out-Null
         $log = Join-Path $pastaLog ('TurboPC_{0}_{1}.log' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
     }
-    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary, $AcoesLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
     Initialize-Ligacao -Motor $motor -Biblioteca $BibliotecaCompleta.ToString() -Admin $admin -Log $log
     Register-TelasReais
 }
@@ -12062,7 +13102,7 @@ if ($Foto) {
 }
 
 $null = New-Janela
-if (-not $Exemplo) { Connect-Janela $App.Janela }
+if (-not $Exemplo) { Set-PreferenciasNaJanela; Connect-Janela $App.Janela }
 if ($Medir) {
     Set-ForaDaTela $App.Janela
     $App.Janela.add_ContentRendered({

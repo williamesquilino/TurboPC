@@ -468,11 +468,19 @@ function New-Grupo {
 
 # ------------------------------------------------------------ tarefas
 
-# Linha de uma tarefa da biblioteca. Item: @{Id;Nome;Icone;Descricao;Aviso;Botao;Ligado}
+# Linha de uma tarefa da biblioteca. Item: @{Id;Nome;Icone;Descricao;Aviso;Botao;Ligado}; o lido de verdade traz
+# também Estado (ligado, desligado, parcial, desconhecido, naoaplica), Bloqueado e Motivo.
 # Com Botao vira ação com botão; sem, vira chave. Aviso pede confirmação antes de mudar.
 function New-LinhaTarefa($Item, $Dados) {
     $dica = if ($Item.Aviso) { "$($Item.Descricao)`n`n$($Item.Aviso)" } else { $Item.Descricao }
-    if ($Item.Botao) {
+    # o que não é um simples ligado ou desligado diz o nome na linha e o motivo na dica
+    $rotulo = if ($Item.Bloqueado) { 'Bloqueado' } else { switch ($Item.Estado) { 'parcial' { 'Parcial' } 'desconhecido' { 'Não verificado' } 'naoaplica' { 'Não se aplica' } } }
+    if ($Item.Motivo) { $dica += "`n`n$($Item.Motivo)" }
+    elseif ($Item.Estado -eq 'parcial') { $dica += "`n`nSó uma parte do ajuste está aplicada" }
+    if ($Item.Estado -eq 'naoaplica') {
+        $c = New-Object Windows.Controls.Control
+        $c.Focusable = $false
+    } elseif ($Item.Botao) {
         $c = New-Botao $Item.Botao
         Set-Nome $c "$($Item.Botao): $($Item.Nome)"
         $c.add_Click({
@@ -482,8 +490,19 @@ function New-LinhaTarefa($Item, $Dados) {
                 Show-Confirmacao -Titulo "$($t.Item.Nome)?" -Texto $(if ($t.Item.Aviso) { $t.Item.Aviso } else { $t.Item.Descricao }) -Acao $t.Item.Botao -Origem $this -Argumento $t -AoConfirmar $rodar
             } else { & $rodar $t }
         })
+    } elseif ($Item.Estado -eq 'desconhecido' -and -not $Item.Bloqueado) {
+        # sem saber como está, uma chave numa das posições mentiria: só oferece ligar
+        $c = New-Botao 'Ligar'
+        Set-Nome $c "Ligar: $($Item.Nome)"
+        $c.add_Click({
+            $t = $this.Tag
+            $rodar = { param($t) Invoke-Acao $t.Dados 'Alternar' $t.Item $true $t.Controle }
+            if ($t.Item.Aviso) { Show-Confirmacao -Titulo "Ligar $($t.Item.Nome)?" -Texto $t.Item.Aviso -Acao 'Ligar' -Origem $this -Argumento $t -AoConfirmar $rodar }
+            else { & $rodar $t }
+        })
     } else {
         $c = New-Chave $Item.Nome -Ligada:([bool]$Item.Ligado)
+        if ($Item.Bloqueado) { $c.IsEnabled = $false }
         $c.add_Click({
             $t = $this.Tag
             if ($this.IsChecked -and $t.Item.Aviso) {
@@ -491,16 +510,26 @@ function New-LinhaTarefa($Item, $Dados) {
                 Show-Confirmacao -Titulo "Ligar $($t.Item.Nome)?" -Texto $t.Item.Aviso -Acao 'Ligar' -Origem $this -Argumento $t -AoConfirmar {
                     param($t)
                     $t.Controle.IsChecked = $true; $t.Item.Ligado = $true
-                    Invoke-Acao $t.Dados 'Alternar' $t.Item $true
+                    Invoke-Acao $t.Dados 'Alternar' $t.Item $true $t.Controle
                 }
             } else {
                 $t.Item.Ligado = [bool]$this.IsChecked
-                Invoke-Acao $t.Dados 'Alternar' $t.Item $t.Item.Ligado
+                Invoke-Acao $t.Dados 'Alternar' $t.Item $t.Item.Ligado $this
             }
         })
     }
     $c.Tag = @{ Item = $Item; Dados = $Dados; Controle = $c }
-    $linha = New-Linha -Icone $Item.Icone -Texto $Item.Nome -Direita $c
+    $direita = $c
+    if ($rotulo) {
+        $direita = New-Object Windows.Controls.StackPanel
+        $direita.Orientation = 'Horizontal'
+        $r = New-Texto $rotulo -Tamanho 12 -Cor $(if ($Item.Estado -eq 'parcial' -or $Item.Bloqueado) { 'Alerta' } else { 'Texto2' })
+        $r.Margin = '0,0,12,0'
+        Set-Dica $r $dica
+        [void]$direita.Children.Add($r); [void]$direita.Children.Add($c)
+    }
+    $linha = New-Linha -Icone $Item.Icone -Texto $Item.Nome -Direita $direita
+    $c.Tag.Linha = $linha
     $linha.Child.Children[1].ToolTip = New-Dica $dica
     $linha.Child.Children[1].HorizontalAlignment = 'Left'
     Set-Dica $c $dica
@@ -526,8 +555,11 @@ function Show-Confirmacao {
     $pilha = New-Object Windows.Controls.StackPanel
     $t = New-Texto $Titulo -Tamanho 18 -Forte -Titulo
     $t.TextWrapping = 'Wrap'
-    $corpo = New-Texto $Texto -Cor 'Texto2'
-    $corpo.TextWrapping = 'Wrap'; $corpo.Margin = '0,8,0,20'
+    $frase = New-Texto $Texto -Cor 'Texto2'
+    $frase.TextWrapping = 'Wrap'
+    # revisão comprida rola dentro da caixa, sem empurrar os botões para fora
+    $corpo = New-Object Windows.Controls.ScrollViewer
+    $corpo.MaxHeight = 320; $corpo.VerticalScrollBarVisibility = 'Auto'; $corpo.Margin = '0,8,0,20'; $corpo.Content = $frase
     $botoes = New-Object Windows.Controls.StackPanel
     $botoes.Orientation = 'Horizontal'; $botoes.HorizontalAlignment = 'Right'
     $cancelar = New-Botao 'Cancelar'
