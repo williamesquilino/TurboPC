@@ -1,5 +1,5 @@
 ﻿# Análise de espaço: o motor de verdade lê uma árvore montada na pasta temporária. Apagar é sempre injetado.
-$raiz = Join-Path $env:TEMP "tpc-espaco-$PID"
+$raiz = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) "tpc-espaco-$PID"
 if (Test-Path -LiteralPath $raiz) { Remove-Item -LiteralPath $raiz -Recurse -Force }
 
 function New-Arquivo([string]$Caminho, [int]$Tamanho) {
@@ -117,6 +117,15 @@ try {
         foreach ($nao in "$raiz\Jogos\Outro\x.bin", "$raiz\Jogos", "$raiz\steamapps\common\x", "$raiz\Program Files\Editor", "$raiz\Windows") {
             if (Test-PodeApagar $nao @outra) { throw "deixou apagar $nao" }
         }
+    }
+    Teste 'espaco: programa registrado com o nome curto da pasta continua protegido' {
+        $longo = "$raiz\Outros Jogos Instalados\Corrida"
+        $null = New-Item -ItemType Directory -Path $longo -Force
+        [IO.File]::WriteAllText("$longo\dados.bin", 'x')
+        $curto = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($longo).ShortPath
+        $r2 = @{ Perfis = @(); Sistema = 'Q:\'; Raiz = $raiz; Programas = @($curto) }
+        Verdade (-not (Test-PodeApagar "$longo\dados.bin" @r2))
+        Verdade (-not (Test-PodeApagar "$raiz\Outros Jogos Instalados" @r2))
     }
     Teste 'espaco: apagar manda para a Lixeira e confere a regra de novo' {
         $feito = New-Object Collections.ArrayList

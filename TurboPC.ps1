@@ -9099,7 +9099,7 @@ namespace TurboPC {
         foreach ($k in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue) {
             if ($k.PSChildName -notmatch '^S-1-(5-21|12-1)-') { continue }
             $p = [Environment]::ExpandEnvironmentVariables([string]$k.GetValue('ProfileImagePath'))
-            if ($p -and (Test-Path -LiteralPath $p)) { $p }
+            if ($p -and (Test-Path -LiteralPath $p)) { Get-CaminhoInteiro $p }
         }
     }
 
@@ -9304,10 +9304,21 @@ namespace TurboPC {
 
     # Só nas pastas da pessoa (fora do AppData e das configurações) e, em outras unidades, fora do Windows, de programas e de jogos.
     # $Permitidos: caches e registros que a própria análise apontou, um a um.
+    # nome curto (PROGRA~1) e nome comprido são a mesma pasta: tudo é comparado pelo comprido
+    function Get-CaminhoInteiro([string]$Caminho) {
+        if (-not $Caminho) { return }
+        try { [IO.Path]::GetFullPath($Caminho) } catch { $Caminho }
+    }
+
     function Test-PodeApagar {
         param([string]$Caminho, [string[]]$Perfis, [string]$Sistema = "$env:SystemDrive\", [string[]]$Programas, [string[]]$Permitidos, [string]$Raiz)
         try { $p = [IO.Path]::GetFullPath($Caminho).TrimEnd('\') } catch { return $false }
         if ($p.Length -le 3) { return $false }
+        $Perfis = @($Perfis | ForEach-Object { "$(Get-CaminhoInteiro $_)".TrimEnd('\') } | Where-Object { $_ })
+        $Programas = @($Programas | ForEach-Object { Get-CaminhoInteiro $_ })
+        $Permitidos = @($Permitidos | ForEach-Object { Get-CaminhoInteiro $_ })
+        $Sistema = Get-CaminhoInteiro "$($Sistema.TrimEnd('\'))\"
+        if ($Raiz) { $Raiz = Get-CaminhoInteiro $Raiz }
         Add-TipoVarredura
         # um atalho no meio do caminho levaria para outro lugar
         for ($parte = $p; $parte -and $parte.Length -gt 3; $parte = [IO.Path]::GetDirectoryName($parte)) {

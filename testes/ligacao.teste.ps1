@@ -309,7 +309,7 @@ Teste 'sem administrador o reparo completo nao comeca' {
     Verdade (-not (Test-Ocupado))
 }
 Teste 'salvar relatorio grava o que foi verificado e abre o arquivo' {
-    $pasta = Join-Path $env:TEMP "tpc2-relatorio-$PID"
+    $pasta = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) "tpc2-relatorio-$PID"
     $null = New-JanelaLigada $quatroEstados
     Show-Tela 'reparar'; Verdade (-not (Get-PorNome 'Salvar relatório'))
     $Ligacao.PastaRelatorio = $pasta
@@ -1053,3 +1053,6 @@ Teste 'espaco: jogo da Steam desinstala pela Steam, programa leva a tela Program
     Push-Botao (Get-PorNome 'Desinstalar Editor')
     Igual 'programas' $App.Tela
 }
+
+# o relógio da ligação não pode bater nas telas dos outros arquivos
+if ($Ligacao.Relogio) { $Ligacao.Relogio.Stop() }
