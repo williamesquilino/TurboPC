@@ -2371,6 +2371,7 @@ $DiagLibrary = {
         if ($null -ne $ms -and $ms -ge 25) {
             $confianca = if ($ms -ge 50 -or $m.Eventos.Disco -gt 0) { 'provavel' } else { 'possivel' }
             $provas = @("resposta de $([math]::Round($ms)) ms sustentada por 20 s (o normal é abaixo de 25 ms)")
+            if ($m.Disco.SemWmi) { $provas += 'medido por gravação de teste, porque o WMI não respondeu' }
             if ($null -ne $m.Disco.Uso) { $provas += "disco ocupado $([math]::Round($m.Disco.Uso))% do tempo" }
             if ($m.Eventos.Disco -gt 0) { $provas += "$($m.Eventos.Disco) erro(s) de disco no registro em 7 dias" }
             Somar disco $confianca 'O disco está demorando a responder' $provas @(
@@ -2440,7 +2441,49 @@ $DiagLibrary = {
                 'A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS') $null
         }
 
+        if ($m.WmiMudo) {
+            $c = New-CausaWmi -Falharam @() -Clientes $m.ClientesWmi
+            Somar $c.Id $c.Confianca $c.Texto $c.Provas $c.Sugestoes $c.Correcao
+        }
+
         @($causas | Where-Object { $_.Confianca -eq 'provavel' }) + @($causas | Where-Object { $_.Confianca -eq 'possivel' })
+    }
+
+    # sugerir apagar ou resetar o repositório do WMI de cara pode estragar o PC: começa por reiniciar
+    function New-CausaWmi([string[]]$Falharam, [string[]]$Clientes) {
+        $provas = @(
+            if ($Falharam) { "não responderam a tempo: $($Falharam -join ', ')" } else { 'uma consulta ao WMI ficou sem resposta durante a medição' }
+            if ($Clientes) { "programas que mais aparecem nas falhas do WMI: $($Clientes -join ', ')" }
+        )
+        @{ Id = 'wmi'; Confianca = 'possivel'; Texto = 'Uma parte do Windows (WMI) não está respondendo'; Provas = $provas; Correcao = 'reiniciar'
+           Sugestoes = @('Reinicie o PC', 'Se voltar depois de reiniciar, atualize ou desinstale o programa que mais aparece nas provas') }
+    }
+
+    # Várias verificações que dependem do WMI estourando o tempo já são um achado. Função sobre os resultados
+    # prontos: serve a qualquer tela. Chamar de novo não repete o achado.
+    function Add-AchadoWmi {
+        param([object[]]$Resultados, [scriptblock]$LerClientes = { Get-ClientesWmi })
+        if (@($Resultados | Where-Object { $_.Id -eq 'wmi' }).Count) { return $Resultados }
+        $dependem = 'lentidao', 'temperatura', 'internet', 'impressora', 'disco', 'protecao', 'equipamento'
+        $lentidao = $Resultados | Where-Object { $_.Id -eq 'lentidao' -and $_.Dados.Medicao } | Select-Object -First 1
+        $jaTem = @($lentidao.Dados.Causas | Where-Object { $_.Id -eq 'wmi' })
+        $falhas = @($Resultados | Where-Object { $dependem -contains $_.Id -and (($_.Motivo -eq 'tempo') -or ($_.Id -eq 'lentidao' -and $_.Dados.Medicao.WmiMudo)) })
+        if ($falhas.Count -lt 3) { return $Resultados }
+        $nomes = @($falhas | ForEach-Object { $id = $_.Id; $v = $Global:Verificacoes | Where-Object { $_.Id -eq $id } | Select-Object -First 1; if ($v) { $v.Nome } else { $id } })
+        $clientes = @(if ($jaTem.Count) { $lentidao.Dados.Medicao.ClientesWmi } else { & $LerClientes })
+        $causa = New-CausaWmi -Falharam $nomes -Clientes $clientes
+        $frase = "$($causa.Texto) (possível): $($causa.Provas -join '; ')"
+
+        if (-not $lentidao) {
+            return @($Resultados) + (New-Resultado -Id wmi -Estado atencao -Texto $causa.Texto -Correcao $causa.Correcao -Detalhe ((@($frase) + $causa.Sugestoes) -join "`n"))
+        }
+        if ($jaTem.Count) { $jaTem[0].Provas = $causa.Provas; return $Resultados }
+        $lentidao.Dados.Causas = @($lentidao.Dados.Causas | Where-Object { $_ }) + $causa
+        $lentidao.Detalhe = (@($lentidao.Detalhe, $frase) | Where-Object { $_ }) -join "`n"
+        if ($lentidao.Dados.SemCausa) {
+            $lentidao.Dados.SemCausa = $false; $lentidao.Estado = 'atencao'; $lentidao.Texto = "Pode ser: $($causa.Texto)"; $lentidao.Correcao = $causa.Correcao
+        }
+        $Resultados
     }
     # diferença entre duas amostras de um contador; parado, ausente ou reiniciado é "não medido"
     function Get-Razao($Antes, $Depois, $BaseAntes, $BaseDepois) {
@@ -2507,9 +2550,120 @@ $DiagLibrary = {
         foreach ($e in $soma.Values) { $e.Cpu = [math]::Round(100 * $e.Cpu / $total, 1); $e }
     }
 
-    function Get-Contador([string]$Classe, [string]$Campos, [string]$Onde) {
-        try { @(Get-CimInstance -Query "SELECT $Campos FROM $Classe $Onde" -ErrorAction Stop) } catch { $null }
+    # ---------------- WMI que não responde
+    # Em PC lento o WMI às vezes trava: a consulta roda à parte, é abandonada no limite e o que já foi medido fica.
+    $Global:LimiteWmi = 5
+    function Invoke-ComLimite {
+        param([scriptblock]$Bloco, [object[]]$Argumentos, [double]$Segundos)
+        if (-not $Global:WmiSessao) { $Global:WmiSessao = [runspacefactory]::CreateRunspace(); $Global:WmiSessao.Open() }
+        $ps = [powershell]::Create()
+        $ps.Runspace = $Global:WmiSessao
+        [void]$ps.AddScript($Bloco.ToString())
+        foreach ($a in $Argumentos) { [void]$ps.AddArgument($a) }
+        $h = $ps.BeginInvoke()
+        if (-not $h.AsyncWaitHandle.WaitOne([int](1000 * $Segundos))) {
+            # consulta presa não dá para interromper: larga a sessão junto com ela
+            [void]$ps.BeginStop($null, $null)
+            $Global:WmiSessao = $null
+            return @{ Respondeu = $false }
+        }
+        $dados = try { $ps.EndInvoke($h) } catch { $null }
+        $ps.Dispose()
+        @{ Respondeu = $true; Dados = $dados }
     }
+
+    function Close-SessaoWmi { if ($Global:WmiSessao) { $Global:WmiSessao.Dispose(); $Global:WmiSessao = $null } }
+
+    # Depois da primeira consulta presa não se tenta mais o WMI. -Demorada: consulta que é lenta por natureza,
+    # ganha mais tempo e não condena as outras se estourar.
+    function Get-Wmi {
+        param([scriptblock]$Consulta, [object[]]$Argumentos, [switch]$Demorada)
+        if ($Global:WmiMudo) { return }
+        $r = Invoke-ComLimite -Bloco $Consulta -Argumentos $Argumentos -Segundos $(if ($Demorada) { 2 * $Global:LimiteWmi } else { $Global:LimiteWmi })
+        if (-not $r.Respondeu) { if (-not $Demorada) { $Global:WmiMudo = $true }; return }
+        $r.Dados
+    }
+
+    function Get-Contador([string]$Classe, [string]$Campos, [string]$Onde) {
+        Get-Wmi -Consulta { param($q) Get-CimInstance -Query $q -ErrorAction Stop } -Argumentos "SELECT $Campos FROM $Classe $Onde"
+    }
+
+    # programas sem WMI. Processo protegido não informa o tempo de processador e fica de fora.
+    function Get-FotoSemWmi {
+        @{
+            Tempo     = [double][datetime]::UtcNow.Ticks
+            Processos = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne 0 -and $_.Id -ne $PID } | ForEach-Object {
+                $cpu = $_.TotalProcessorTime
+                if ($null -ne $cpu) { @{ Id = $_.Id; Nome = $_.ProcessName; Cpu = [double]$cpu.Ticks; MemoriaMB = [int]($_.WorkingSet64 / 1MB) } }
+            })
+        }
+    }
+
+    # os rótulos SERVICE_NAME e PID do sc não são traduzidos
+    function ConvertFrom-ScQueryex([string[]]$Linhas) {
+        $servicos = @{}; $nome = $null
+        foreach ($l in $Linhas) {
+            if ($l -match '^SERVICE_NAME:\s*(.+?)\s*$') { $nome = $Matches[1] }
+            elseif ($nome -and $l -match '^\s+PID\s*:\s*(\d+)') {
+                $id = [int]$Matches[1]
+                if ($id) { $servicos[$id] = @($servicos[$id] | Where-Object { $_ }) + $nome }
+            }
+        }
+        $servicos
+    }
+
+    function Get-ServicosPorPid {
+        $s = @{}
+        foreach ($x in Get-Wmi -Consulta { Get-CimInstance Win32_Service -Filter 'ProcessId <> 0' -ErrorAction Stop } -Demorada) {
+            $s[[int]$x.ProcessId] = @($s[[int]$x.ProcessId] | Where-Object { $_ }) + $x.Name
+        }
+        if (-not $s.Count) { try { $s = ConvertFrom-ScQueryex @(& "$env:SystemRoot\System32\sc.exe" queryex type= service bufsize= 262144) } catch {} }
+        $s
+    }
+
+    # quanto demora uma gravação pequena que só termina quando chega no disco (o da pasta temporária)
+    function Get-RespostaDisco {
+        $arquivo = Join-Path $env:TEMP "turbopc-resposta-$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            $f = New-Object IO.FileStream($arquivo, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096,
+                ([IO.FileOptions]::WriteThrough -bor [IO.FileOptions]::DeleteOnClose))
+            try {
+                $bloco = New-Object byte[] 4096
+                $t = [Diagnostics.Stopwatch]::StartNew()
+                $f.Write($bloco, 0, $bloco.Length)
+                $f.Flush()
+                $t.Elapsed.TotalMilliseconds
+            } finally { $f.Dispose() }
+        } catch {}
+    }
+
+    function Get-DiscoSemWmi([object[]]$Amostras, [int]$Intervalo) {
+        $v = @($Amostras | Where-Object { $null -ne $_ })
+        if (-not $v.Count) { return }
+        $sustentado = Get-LatenciaSustentada $Amostras $Intervalo
+        @{
+            LeituraMs = $null; GravacaoMs = Get-Media $v
+            SustentadoMs = if ($null -ne $sustentado) { [math]::Round($sustentado, 1) } else { $null }
+            Fila = $null; Uso = $null; SemWmi = $true
+        }
+    }
+
+    # os programas que mais aparecem nas falhas do WMI (evento 5858), só pelo nome e só os que ainda estão abertos
+    function Get-ClientesWmi {
+        $nomes = @{}
+        foreach ($p in Get-Process -ErrorAction SilentlyContinue) { $nomes[[int]$p.Id] = $p.ProcessName }
+        $total = @{}
+        try {
+            foreach ($e in Get-Eventos -Max 200 -Filtro @{ LogName = 'Microsoft-Windows-WMI-Activity/Operational'; Id = 5858; StartTime = (Get-Date).AddDays(-1) }) {
+                $no = ([xml]$e.ToXml()).SelectSingleNode("//*[local-name()='ClientProcessId']")
+                $id = [int]$no.InnerText
+                if ($id -ne $PID -and $nomes[$id]) { $total[$nomes[$id]] = 1 + $total[$nomes[$id]] }
+            }
+        } catch {}
+        $total.GetEnumerator() | Sort-Object { $_.Value } -Descending | Select-Object -First 3 |
+            ForEach-Object { "$($_.Key) ($($_.Value) $(if ($_.Value -eq 1) { 'vez' } else { 'vezes' }))" }
+    }
+
     function Get-Media($Valores) {
         $v = @($Valores | Where-Object { $null -ne $_ })
         if ($v.Count) { [math]::Round(($v | Measure-Object -Average).Average, 1) } else { $null }
@@ -2580,7 +2734,8 @@ $DiagLibrary = {
     $Global:ServicosPassageiros = '^(MpKsl|cpuz\d+)'
 
     # O que foi instalado ou atualizado nos últimos 7 dias. Só nomes de produto, nunca caminhos.
-    function Get-Mudancas {
+    function Get-Mudancas([string]$ChaveUsuario) {
+        if (-not $ChaveUsuario) { $ChaveUsuario = Get-ChaveUsuario }
         $desde = (Get-Date).AddDays(-7)
         $campos = { param($e) $h = @{}; foreach ($c in ([xml]$e.ToXml()).Event.EventData.Data) { $h[$c.Name] = $c.'#text' }; $h }
         $lista = @(
@@ -2604,7 +2759,7 @@ $DiagLibrary = {
                 }
             } catch {}
             $base = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-            foreach ($p in Get-ItemProperty "HKLM:\$base", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "$(Get-ChaveUsuario)\$base" -ErrorAction SilentlyContinue) {
+            foreach ($p in Get-ItemProperty "HKLM:\$base", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "$ChaveUsuario\$base" -ErrorAction SilentlyContinue) {
                 if (-not $p.DisplayName -or $p.SystemComponent -or $p.InstallDate -notmatch '^\d{8}$') { continue }
                 $data = [datetime]::MinValue
                 if ([datetime]::TryParseExact($p.InstallDate, 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$data) -and $data -ge $desde.Date) {
@@ -2621,17 +2776,31 @@ $DiagLibrary = {
         param([int]$Segundos = 60, [int]$Intervalo = 2, [scriptblock]$Progresso)
         $amostras = New-Object Collections.ArrayList
         $fotos = New-Object Collections.ArrayList
+        $fotosSem = New-Object Collections.ArrayList
+        $Global:WmiMudo = $false
+        # perguntado já no começo: se o WMI travar no meio, o que não muda já foi lido
+        $os = Get-Wmi -Consulta { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop }
+        # sem WMI, mede direto: a lista de programas vem do Get-Process e o disco de uma gravação de teste
+        $amostrar = {
+            $a = Get-Amostra
+            if (-not $a.Discos) { $a.Teste = Get-RespostaDisco }
+            [void]$amostras.Add($a)
+        }
+        $fotografar = {
+            $f = Get-FotoProcessos
+            if ($f) { [void]$fotos.Add($f) } else { [void]$fotosSem.Add((Get-FotoSemWmi)) }
+        }
         $relogio = [Diagnostics.Stopwatch]::StartNew()
-        [void]$amostras.Add((Get-Amostra))
-        $f = Get-FotoProcessos; if ($f) { [void]$fotos.Add($f) }
+        . $amostrar
+        . $fotografar
         $proximaFoto = 10
         for ($n = 1; $n * $Intervalo -le $Segundos; $n++) {
             $espera = [int](1000 * ($n * $Intervalo - $relogio.Elapsed.TotalSeconds))
             if ($espera -gt 0) { Start-Sleep -Milliseconds $espera }
-            [void]$amostras.Add((Get-Amostra))
+            . $amostrar
             # a lista de programas é a leitura mais cara: a cada 10 s basta para a média
             if ($n * $Intervalo -ge $proximaFoto -or ($n + 1) * $Intervalo -gt $Segundos) {
-                $f = Get-FotoProcessos; if ($f) { [void]$fotos.Add($f) }
+                . $fotografar
                 $proximaFoto += 10
             }
             if ($Progresso) { $null = & $Progresso ([int](100 * $n * $Intervalo / $Segundos)) }
@@ -2701,22 +2870,32 @@ $DiagLibrary = {
             }
         }
 
-        $servicos = @{}
-        foreach ($s in Get-CimInstance Win32_Service -Filter 'ProcessId <> 0' -ErrorAction SilentlyContinue) { $servicos[[int]$s.ProcessId] = @($servicos[[int]$s.ProcessId]) + $s.Name }
-        $processos = if ($fotos.Count -ge 2) { @(Get-ProcessosSomados -Fotos $fotos.ToArray() -Processadores ([Environment]::ProcessorCount) -Servicos $servicos | Sort-Object { $_.Cpu } -Descending) } else { $null }
+        # vale o que o WMI mediu; a gravação de teste entra se ele não mediu o suficiente
+        if (-not $disco -or $null -eq $disco.SustentadoMs) {
+            $semWmi = Get-DiscoSemWmi -Amostras @($amostras | Select-Object -Skip 1 | ForEach-Object { $_.Teste }) -Intervalo $Intervalo
+            if ($semWmi -and (-not $disco -or $null -ne $semWmi.SustentadoMs)) { $disco = $semWmi }
+        }
 
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        # as duas listas de fotos não se misturam: nomes e relógios são diferentes
+        $escolhidas = @(if ($fotos.Count -ge 2) { $fotos } else { $fotosSem })
+        $processos = if ($escolhidas.Count -ge 2) { @(Get-ProcessosSomados -Fotos $escolhidas -Processadores ([Environment]::ProcessorCount) -Servicos (Get-ServicosPorPid) | Sort-Object { $_.Cpu } -Descending) } else { $null }
+
         $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
         $tpm = $null; $kb = $null
         if ($build -ge 26100) {
             # a classe Win32_Tpm exige admin; o aparelho aparece para qualquer conta
-            try { $tpm = [bool]@(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SecurityDevices'" -ErrorAction Stop).Count } catch {}
-            $kb = ((Get-CimInstance Win32_QuickFixEngineering -ErrorAction SilentlyContinue).HotFixID -replace '\D' | ForEach-Object { [long]$_ } | Measure-Object -Maximum).Maximum
+            $aparelhos = @(Get-Wmi -Consulta { @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SecurityDevices'" -ErrorAction Stop).Count } -Demorada)
+            if ($aparelhos.Count) { $tpm = [bool]$aparelhos[0] }
+            $kb = (@(Get-Wmi -Consulta { Get-CimInstance Win32_QuickFixEngineering -ErrorAction Stop } -Demorada).HotFixID -replace '\D' | Where-Object { $_ } | ForEach-Object { [long]$_ } | Measure-Object -Maximum).Maximum
         }
-        $antivirus = try {
-            @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop |
-                Where-Object { (Get-EstadoAntivirus $_.productState).Ativo } | ForEach-Object { Get-FabricanteAntivirus $_.displayName } | Sort-Object -Unique).Count
-        } catch { $null }
+        # o @{} separa "nenhum antivírus listado" de "não deu para perguntar"
+        $resposta = Get-Wmi -Consulta { @{ Lista = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop) } } -Demorada
+        $antivirus = if ($resposta) {
+            @(@($resposta)[0].Lista | Where-Object { (Get-EstadoAntivirus $_.productState).Ativo } | ForEach-Object { Get-FabricanteAntivirus $_.displayName } | Sort-Object -Unique).Count
+        } else { $null }
+        $chave = Get-Wmi -Consulta ${function:Get-ChaveUsuario}
+        if (-not $chave) { $chave = 'HKCU:' }
+        Close-SessaoWmi
 
         @{
             Segundos   = $Segundos
@@ -2736,7 +2915,9 @@ $DiagLibrary = {
                     @{ LogName = 'System'; ProviderName = 'stornvme'; Id = 129 }, @{ LogName = 'System'; ProviderName = 'Ntfs'; Id = 55 })
                 LimiteCpu = Get-EventosContados @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 })
             }
-            Mudancas   = @(Get-Mudancas)
+            Mudancas   = @(Get-Mudancas "$chave")
+            WmiMudo    = [bool]$Global:WmiMudo
+            ClientesWmi = @(if ($Global:WmiMudo) { Get-ClientesWmi })
             Antivirus  = $antivirus
             EmJogo     = Test-JogoAberto $processos
             Build      = $build
@@ -2795,6 +2976,7 @@ $DiagLibrary = {
             }
         } catch {})
         $flags = (Get-Contador Win32_PerfRawData_Counters_ProcessorInformation 'Name,PerformanceLimitFlags' "WHERE Name='_Total'").PerformanceLimitFlags
+        Close-SessaoWmi
         @{
             Placa     = Get-TemperaturaNvidia
             Discos    = $discos
@@ -3195,7 +3377,7 @@ $RelatorioLibrary = {
         $nome = {
             param($id)
             $v = $Global:Verificacoes | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-            if ($v) { $v.Nome } else { $id }
+            if ($v) { $v.Nome } elseif ($id -eq 'wmi') { 'Windows (WMI)' } else { $id }
         }
         $item = {
             param($r)
@@ -3212,6 +3394,7 @@ $RelatorioLibrary = {
             "<li class='$classe'><span class='e'>$rotulo</span><div><b>$(ConvertTo-TextoHtml (& $nome $r.Id))</b><div>$(ConvertTo-TextoHtml $r.Texto)</div>$extra</div></li>"
         }
 
+        $Resultados = @(Add-AchadoWmi -Resultados $Resultados)
         $corpo = New-Object Text.StringBuilder
         $resumo = Get-Resumo $Resultados
         $frase = if ($resumo.TudoCerto) { 'Tudo certo' } else {
@@ -3293,23 +3476,25 @@ $($corpo.ToString())
 "@
     }
 
-    # só leitura; o que não der para ler fica de fora
+    # só leitura; o que não der para ler fica de fora. Com WMI preso o relatório sai assim mesmo, sem esta tabela.
     function Get-PcRelatorio {
         $pc = [ordered]@{}
-        $so = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        $Global:WmiMudo = $false
+        $so = Get-Wmi -Consulta { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop }
         if ($so) { $pc['Windows'] = "$($so.Caption) (build $($so.BuildNumber))" }
-        $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        $cpu = Get-Wmi -Consulta { Get-CimInstance Win32_Processor -ErrorAction Stop } | Select-Object -First 1
         if ($cpu) { $pc['Processador'] = "$($cpu.Name)".Trim() }
         if ($so) { $pc['Memória'] = "$([math]::Round($so.TotalVisibleMemorySize * 1KB / 1GB)) GB" }
-        $video = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '
+        $video = @(Get-Wmi -Consulta { Get-CimInstance Win32_VideoController -ErrorAction Stop } | ForEach-Object { $_.Name }) -join ', '
         if ($video) { $pc['Vídeo'] = $video }
+        Close-SessaoWmi
         $pc
     }
 
     # -Verificar: só lê o PC, grava o relatório e devolve o código de saída
     function Invoke-ModoVerificar([string]$Saida) {
         Write-Host 'Verificando o computador (nada é alterado)...'
-        $resultados = @(Invoke-Verificacoes)
+        $resultados = @(Add-AchadoWmi -Resultados @(Invoke-Verificacoes))
         foreach ($r in (Get-Resumo $resultados).Ordenados) { Write-Host ('  {0,-14} {1}' -f $r.Estado, $r.Texto) }
         $codigo = Get-CodigoSaida $resultados
         $html = New-RelatorioHtml -Resultados $resultados -Pc (Get-PcRelatorio)

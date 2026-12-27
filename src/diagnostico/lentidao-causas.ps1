@@ -16,6 +16,7 @@
         if ($null -ne $ms -and $ms -ge 25) {
             $confianca = if ($ms -ge 50 -or $m.Eventos.Disco -gt 0) { 'provavel' } else { 'possivel' }
             $provas = @("resposta de $([math]::Round($ms)) ms sustentada por 20 s (o normal é abaixo de 25 ms)")
+            if ($m.Disco.SemWmi) { $provas += 'medido por gravação de teste, porque o WMI não respondeu' }
             if ($null -ne $m.Disco.Uso) { $provas += "disco ocupado $([math]::Round($m.Disco.Uso))% do tempo" }
             if ($m.Eventos.Disco -gt 0) { $provas += "$($m.Eventos.Disco) erro(s) de disco no registro em 7 dias" }
             Somar disco $confianca 'O disco está demorando a responder' $provas @(
@@ -85,5 +86,47 @@
                 'A Microsoft orienta ativar o TPM 2.0 nas configurações da BIOS') $null
         }
 
+        if ($m.WmiMudo) {
+            $c = New-CausaWmi -Falharam @() -Clientes $m.ClientesWmi
+            Somar $c.Id $c.Confianca $c.Texto $c.Provas $c.Sugestoes $c.Correcao
+        }
+
         @($causas | Where-Object { $_.Confianca -eq 'provavel' }) + @($causas | Where-Object { $_.Confianca -eq 'possivel' })
+    }
+
+    # sugerir apagar ou resetar o repositório do WMI de cara pode estragar o PC: começa por reiniciar
+    function New-CausaWmi([string[]]$Falharam, [string[]]$Clientes) {
+        $provas = @(
+            if ($Falharam) { "não responderam a tempo: $($Falharam -join ', ')" } else { 'uma consulta ao WMI ficou sem resposta durante a medição' }
+            if ($Clientes) { "programas que mais aparecem nas falhas do WMI: $($Clientes -join ', ')" }
+        )
+        @{ Id = 'wmi'; Confianca = 'possivel'; Texto = 'Uma parte do Windows (WMI) não está respondendo'; Provas = $provas; Correcao = 'reiniciar'
+           Sugestoes = @('Reinicie o PC', 'Se voltar depois de reiniciar, atualize ou desinstale o programa que mais aparece nas provas') }
+    }
+
+    # Várias verificações que dependem do WMI estourando o tempo já são um achado. Função sobre os resultados
+    # prontos: serve a qualquer tela. Chamar de novo não repete o achado.
+    function Add-AchadoWmi {
+        param([object[]]$Resultados, [scriptblock]$LerClientes = { Get-ClientesWmi })
+        if (@($Resultados | Where-Object { $_.Id -eq 'wmi' }).Count) { return $Resultados }
+        $dependem = 'lentidao', 'temperatura', 'internet', 'impressora', 'disco', 'protecao', 'equipamento'
+        $lentidao = $Resultados | Where-Object { $_.Id -eq 'lentidao' -and $_.Dados.Medicao } | Select-Object -First 1
+        $jaTem = @($lentidao.Dados.Causas | Where-Object { $_.Id -eq 'wmi' })
+        $falhas = @($Resultados | Where-Object { $dependem -contains $_.Id -and (($_.Motivo -eq 'tempo') -or ($_.Id -eq 'lentidao' -and $_.Dados.Medicao.WmiMudo)) })
+        if ($falhas.Count -lt 3) { return $Resultados }
+        $nomes = @($falhas | ForEach-Object { $id = $_.Id; $v = $Global:Verificacoes | Where-Object { $_.Id -eq $id } | Select-Object -First 1; if ($v) { $v.Nome } else { $id } })
+        $clientes = @(if ($jaTem.Count) { $lentidao.Dados.Medicao.ClientesWmi } else { & $LerClientes })
+        $causa = New-CausaWmi -Falharam $nomes -Clientes $clientes
+        $frase = "$($causa.Texto) (possível): $($causa.Provas -join '; ')"
+
+        if (-not $lentidao) {
+            return @($Resultados) + (New-Resultado -Id wmi -Estado atencao -Texto $causa.Texto -Correcao $causa.Correcao -Detalhe ((@($frase) + $causa.Sugestoes) -join "`n"))
+        }
+        if ($jaTem.Count) { $jaTem[0].Provas = $causa.Provas; return $Resultados }
+        $lentidao.Dados.Causas = @($lentidao.Dados.Causas | Where-Object { $_ }) + $causa
+        $lentidao.Detalhe = (@($lentidao.Detalhe, $frase) | Where-Object { $_ }) -join "`n"
+        if ($lentidao.Dados.SemCausa) {
+            $lentidao.Dados.SemCausa = $false; $lentidao.Estado = 'atencao'; $lentidao.Texto = "Pode ser: $($causa.Texto)"; $lentidao.Correcao = $causa.Correcao
+        }
+        $Resultados
     }
