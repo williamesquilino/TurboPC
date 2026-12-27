@@ -32,6 +32,7 @@ if (-not ($Exemplo -or $Foto -or $Medir)) {
 #include telas/tela-config.ps1
 #include telas/previa.ps1
 #include telas/ligacao.ps1
+#include telas/ligacao-telas.ps1
 
 # dados das telas: também vão como texto para as outras threads
 #include dados/base.ps1

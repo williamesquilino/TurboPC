@@ -18,6 +18,8 @@ function Initialize-Ligacao {
     $Ligacao.Resultados = [ordered]@{}   # o que a tela mostra
     $Ligacao.Motores = [ordered]@{}      # o que o motor devolveu (vai para o relatório)
     $Ligacao.Feitas = New-Object Collections.ArrayList
+    # das outras telas: o que já foi lido, as leituras em curso e o passo de quem demora
+    $Ligacao.Lido = @{}; $Ligacao.Lendo = @{}; $Ligacao.Passo = @{}; $Ligacao.Legenda = @{}
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -562,6 +564,7 @@ function Register-TelasReais {
     $Telas.Clear()
     Register-Tela -Id inicio -Nome 'Início' -Icone home -Construir { New-TelaInicio -Dados (Get-DadosDoInicio) }
     Register-Tela -Id reparar -Nome 'Reparar' -Icone wrench -Construir { New-VistaDoReparar }
+    Register-Tela -Id limpar -Nome 'Limpar' -Icone broom -Construir { New-VistaDoLimpar }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo
@@ -569,9 +572,9 @@ function Connect-Janela($Janela) {
     $Janela.add_ContentRendered({ Start-LeituraInicial; Start-Medidas })
     $Janela.add_Closing({
         param($s, $e)
-        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor' -and -not $Ligacao.Fechar) {
+        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto' -and -not $Ligacao.Fechar) {
             $e.Cancel = $true
-            Show-Confirmacao -Titulo 'Fechar no meio do reparo?' -Texto 'Um reparo está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
+            Show-Confirmacao -Titulo 'Fechar no meio?' -Texto 'Uma mudança está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
                 $Ligacao.Fechar = $true; $App.Janela.Close()
             }
         }

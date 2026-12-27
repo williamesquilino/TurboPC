@@ -1,7 +1,7 @@
 ﻿# Início e Reparar ligados ao motor, com o motor injetado: o motor é o de verdade, só as pontas
 # (verificações, tarefas e leituras do PC) são de mentira. Nada lê nem muda o Windows.
 $raizTelas = Join-Path (Split-Path $PSScriptRoot) 'src\telas'
-foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao') {
+foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao', 'ligacao-telas') {
     $f = Join-Path $raizTelas "$p.ps1"; if (Test-Path $f) { . $f }
 }
 $EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
@@ -60,9 +60,9 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
     New-Janela -SemMovimento
 }
 
-Teste 'sem -Exemplo so existem Inicio e Reparar, sem nada inventado' {
+Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar' ($Telas.Keys -join ',')
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -469,8 +469,7 @@ Teste 'relatorio vai para a Area de Trabalho de quem esta logado' {
 Teste 'Limpar vai para a tela do TurboPC, nao para o Windows' {
     $trocas = @($semVerificacoes; New-VerificacaoFalsa espaco 'Espaço' "New-Resultado -Id espaco -Estado atencao -Texto 'Pouco espaço' -Correcao limpar") -join "`r`n"
     $null = New-JanelaLigada $trocas
-    Register-Tela -Id limpar -Nome 'Limpar' -Icone broom -Construir { New-Cabecalho 'Limpar de teste' }
-    $null = New-Janela -SemMovimento
+    $Telas.limpar.Construir = { New-Cabecalho 'Limpar de teste' }
     Start-VerificacaoReal; Wait-Trabalho
     Push-Botao (Get-PorNome 'Limpar: Pouco espaço')
     Igual 'limpar' $App.Tela
@@ -491,5 +490,79 @@ Teste 'leitura que nao volta estoura o limite e avisa' {
     Wait-Ate { $caixa.ContainsKey('Erro') } 10
     Igual 'o Windows não respondeu' $caixa.Erro
     Igual 0 $Ligacao.Soltos.Count
+}
+
+# ------------------------------------------------------------ Limpar
+
+function Get-Lido([string]$Chave) { Wait-Ate { $Ligacao.Lido.ContainsKey($Chave) } 30 }
+$env:TPC2_FEITO = Join-Path $env:TEMP "tpc2-feito-$PID"
+function Get-Feito { if (Test-Path $env:TPC2_FEITO) { @(Get-Content $env:TPC2_FEITO) } else { @() } }
+function Reset-Feito { Remove-Item $env:TPC2_FEITO -ErrorAction SilentlyContinue }
+
+$limpezaFalsa = @'
+function Get-ItensLimpeza { param($Progresso, $Controle)
+    & $Progresso 50 'Temporários'
+    @{ Id = 'temp'; Nome = 'Temporários'; Icone = 'document_20_regular'; Descricao = 'd'; Aviso = ''; Marcado = $true; Tamanho = 1GB; Medido = $true; Parcial = $false; Motivo = $null }
+    @{ Id = 'wucache'; Nome = 'Atualizações antigas'; Icone = 'arrow_sync_20_regular'; Descricao = 'd'; Aviso = ''; Marcado = $true; Tamanho = 200MB; Medido = $true; Parcial = $true; Motivo = 'há pastas fechadas' }
+    @{ Id = 'cleanmgr'; Nome = 'Limpeza do Windows'; Icone = 'broom_20_regular'; Descricao = 'd'; Aviso = 'demora'; Marcado = $false; Tamanho = $null; Medido = $false; Parcial = $false; Motivo = 'o Windows decide' }
+    @{ Id = 'recycle'; Nome = 'Lixeira'; Icone = 'bin_recycle_20_regular'; Descricao = 'd'; Aviso = 'Apaga de vez.'; Marcado = $true; Tamanho = 0; Medido = $true; Parcial = $false; Motivo = $null }
+}
+function Invoke-TTasks { param($Ids, $Label, [switch]$PassThru, [switch]$Historico, $OnProgress, [switch]$RestorePoint)
+    Add-Content $env:TPC2_FEITO ($Ids -join ',')
+    $Global:TotalFreed = [long](700MB)
+    foreach ($i in $Ids) { [pscustomobject]@{ Id = $i; Ok = $true; Mensagem = 'ok' } }
+}
+'@
+function New-JanelaDeLimpar([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$limpezaFalsa" -SemAdmin:$SemAdmin
+    Show-Tela 'limpar'; Get-Lido limpar
+}
+
+Teste 'limpar mostra o medido, o pelo menos e o nao medido, nunca zero no lugar' {
+    New-JanelaDeLimpar
+    Assert-Texto '1,0 GB', 'pelo menos 200 MB', 'Não medido', '0 MB', 'Limpar pelo menos 1,2 GB'
+    Verdade (-not (Get-PorNome 'Analisar o espaço do disco'))
+}
+Teste 'limpar confirma, pergunta a parte pela Lixeira e mostra o liberado de verdade' {
+    New-JanelaDeLimpar
+    Push-Botao (Get-PorNome 'Limpar pelo menos 1,2 GB')
+    Push-Botao (Get-PorNome 'Limpar' $UI.Camada)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Esvaziar a Lixeira também?')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Esvaziar e limpar' $UI.Camada)
+    Wait-Trabalho
+    Igual 'temp,wucache,recycle' (Get-Feito)
+    Assert-Texto 'Pelo menos 700 MB liberados'
+}
+Teste 'cancelar na Lixeira nao limpa nada' {
+    New-JanelaDeLimpar
+    Push-Botao (Get-PorNome 'Limpar pelo menos 1,2 GB')
+    Push-Botao (Get-PorNome 'Limpar' $UI.Camada)
+    Push-Botao (Get-PorNome 'Cancelar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+}
+Teste 'sem administrador nao limpa' {
+    New-JanelaDeLimpar -SemAdmin
+    Push-Botao (Get-PorNome 'Limpar pelo menos 1,2 GB')
+    Push-Botao (Get-PorNome 'Limpar' $UI.Camada)
+    Push-Botao (Get-PorNome 'Esvaziar e limpar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+}
+Teste 'a medicao mostra progresso e cancelar chega a quem mede' {
+    $lenta = @'
+function Get-ItensLimpeza { param($Progresso, $Controle)
+    & $Progresso 10 'Navegadores'
+    while (-not $Controle.Cancelar) { Start-Sleep -Milliseconds 50 }
+    @{ Id = 'temp'; Nome = 'Temporários'; Icone = 'document_20_regular'; Descricao = 'd'; Marcado = $true; Tamanho = $null; Medido = $false; Parcial = $false; Motivo = 'cancelado' }
+}
+'@
+    $null = New-JanelaLigada "$tudoCerto`r`n$lenta"
+    Show-Tela 'limpar'
+    Wait-Ate { (Get-Textos) -contains 'Medindo Navegadores… 10%' }
+    Push-Botao (Get-PorNome 'Cancelar')
+    Get-Lido limpar
+    Assert-Texto 'Não medido', 'Limpar'
 }
 
