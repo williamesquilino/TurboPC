@@ -13,6 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Rodar os testes
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File testes\rodar.ps1
+
       - name: Montar o TurboPC.ps1 a partir de src
         shell: powershell
         run: .\build.ps1 -SoGerar

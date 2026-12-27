@@ -1195,6 +1195,267 @@ $TaskLibrary = {
 
 . $TaskLibrary
 
+# ---------------------------------------------------------------- motor de verificação
+# Como a biblioteca de tarefas, fica num scriptblock para carregar também nas threads das verificações.
+# Nada aqui altera o PC.
+$DiagLibrary = {
+    # texto deste scriptblock: cada thread de verificação carrega o motor a partir dele
+    $Global:DiagTexto = $MyInvocation.MyCommand.ScriptBlock.ToString()
+    $Global:Verificacoes = New-Object Collections.ArrayList
+
+    function New-Resultado {
+        param(
+            [Parameter(Mandatory)][string]$Id,
+            [Parameter(Mandatory)][ValidateSet('certo', 'atencao', 'urgente', 'naoverificado', 'naoaplica')][string]$Estado,
+            [Parameter(Mandatory)][string]$Texto,
+            [string]$Detalhe, [hashtable]$Dados, [string]$Correcao, [string]$Motivo
+        )
+        [pscustomobject]@{ Id = $Id; Estado = $Estado; Texto = $Texto; Detalhe = $Detalhe; Dados = $Dados; Correcao = $Correcao; Motivo = $Motivo }
+    }
+
+    # Coletar lê o Windows e devolve uma hashtable; Avaliar só faz conta com ela e devolve um resultado.
+    # Coletar roda em outra thread: não enxerga variáveis de quem registrou.
+    function Add-Verificacao {
+        param(
+            [Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Nome, [Parameter(Mandatory)][string]$Icone,
+            [Parameter(Mandatory)][int]$Limite, [Parameter(Mandatory)][scriptblock]$Coletar, [Parameter(Mandatory)][scriptblock]$Avaliar,
+            [switch]$SobDemanda
+        )
+        foreach ($v in @($Global:Verificacoes | Where-Object { $_.Id -eq $Id })) { $Global:Verificacoes.Remove($v) }
+        [void]$Global:Verificacoes.Add([pscustomobject]@{
+            Id = $Id; Nome = $Nome; Icone = $Icone; Limite = $Limite; SobDemanda = [bool]$SobDemanda; Coletar = $Coletar; Avaliar = $Avaliar
+        })
+    }
+
+    # "Não verificado" nunca conta como certo; "não se aplica" não atrapalha
+    function Get-Resumo {
+        param([object[]]$Resultados)
+        $por = @{}
+        foreach ($e in 'urgente', 'atencao', 'naoverificado', 'certo', 'naoaplica') { $por[$e] = @($Resultados | Where-Object { $_.Estado -eq $e }) }
+        @{
+            Urgentes       = $por.urgente
+            Atencoes       = $por.atencao
+            NaoVerificados = $por.naoverificado
+            Certos         = $por.certo
+            TudoCerto      = $por.certo.Count -gt 0 -and -not ($por.urgente.Count + $por.atencao.Count + $por.naoverificado.Count)
+            Ordenados      = @($por.urgente) + @($por.atencao) + @($por.naoverificado) + @($por.certo) + @($por.naoaplica)
+        }
+    }
+
+    # Registro sem nenhum evento é resultado normal; o Get-WinEvent trata como erro
+    function Get-Eventos {
+        param([Parameter(Mandatory)][hashtable]$Filtro, [int]$Max = 50)
+        try { Get-WinEvent -FilterHashtable $Filtro -MaxEvents $Max -ErrorAction Stop }
+        catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }
+    }
+
+    # pelo tipo e código do erro, nunca pelo texto traduzido do Windows
+    function Get-MotivoErro($Erro) {
+        if ($Erro.CategoryInfo.Category -eq 'PermissionDenied') { return 'permissao' }
+        $e = $Erro.Exception
+        while ($e) {
+            if ($e -is [UnauthorizedAccessException] -or $e -is [Security.SecurityException] -or
+                (0x80070005, 0x80041003) -contains $e.HResult -or "$($e.NativeErrorCode)" -match '^(AccessDenied|5)$') { return 'permissao' }
+            $e = $e.InnerException
+        }
+        'erro'
+    }
+    function Format-DataEvento([datetime]$Data) { $Data.ToString('dd/MM/yyyy HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+
+    # Explicação dos códigos de tela azul mais comuns (nomes da documentação da Microsoft)
+    $Global:CodigosTelaAzul = @{
+        '0xA'   = 'um driver ou programa do Windows acessou memória que não podia'
+        '0x19'  = 'uma área de memória do Windows foi corrompida'
+        '0x1A'  = 'erro no gerenciamento de memória'
+        '0x1E'  = 'um programa do Windows falhou sem tratar o erro'
+        '0x24'  = 'erro no sistema de arquivos do disco (NTFS)'
+        '0x3B'  = 'erro em um serviço do Windows'
+        '0x50'  = 'o Windows procurou um dado na memória e não encontrou'
+        '0x7A'  = 'não deu para ler do disco um dado que estava na memória'
+        '0x7E'  = 'um processo do Windows parou com erro, muitas vezes por driver'
+        '0x7F'  = 'o processador encontrou um erro que o Windows não soube tratar'
+        '0x9F'  = 'um driver não respondeu ao suspender ou ligar um aparelho'
+        '0xC2'  = 'um driver usou a memória do jeito errado'
+        '0xD1'  = 'um driver acessou memória que não podia'
+        '0xEF'  = 'um processo essencial do Windows parou'
+        '0x101' = 'um núcleo do processador parou de responder'
+        '0x116' = 'o driver de vídeo parou de responder'
+        '0x124' = 'o equipamento avisou o Windows de um erro (hardware)'
+        '0x133' = 'um driver demorou demais para terminar uma tarefa'
+        '0x139' = 'o Windows detectou dados corrompidos na memória'
+        '0x154' = 'o Windows não conseguiu manter dados na memória ou no disco'
+    }
+
+    Add-Verificacao -Id espaco -Nome 'Espaço em disco' -Icone disco -Limite 10 -Coletar {
+        $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'"
+        @{ Livre = $d.FreeSpace; Total = $d.Size }
+    } -Avaliar {
+        param($d)
+        if (-not $d.Total) { return New-Resultado -Id espaco -Estado naoverificado -Texto 'Não deu para ler o tamanho do disco' -Motivo erro }
+        $pct = [math]::Floor(100 * $d.Livre / $d.Total)
+        $detalhe = '{0:N1} GB livres de {1:N1} GB' -f ($d.Livre / 1GB), ($d.Total / 1GB)
+        $dados = @{ Livre = $d.Livre; Total = $d.Total; Porcentagem = $pct }
+        if ($pct -lt 10) { New-Resultado -Id espaco -Estado urgente -Texto "Disco do Windows quase cheio: $pct% livre" -Detalhe $detalhe -Dados $dados -Correcao limpar }
+        elseif ($pct -lt 20) { New-Resultado -Id espaco -Estado atencao -Texto "Pouco espaço no disco do Windows: $pct% livre" -Detalhe $detalhe -Dados $dados -Correcao limpar }
+        else { New-Resultado -Id espaco -Estado certo -Texto "Espaço em disco: $pct% livre" -Detalhe $detalhe -Dados $dados }
+    }
+
+    Add-Verificacao -Id reinicio -Nome 'Reinício pendente' -Icone reiniciar -Limite 10 -Coletar {
+        @{ Pendente = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+                      (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') }
+    } -Avaliar {
+        param($d)
+        if ($d.Pendente) { New-Resultado -Id reinicio -Estado atencao -Texto 'O Windows está esperando reiniciar' -Correcao reiniciar }
+        else { New-Resultado -Id reinicio -Estado certo -Texto 'Nenhum reinício pendente' }
+    }
+
+    Add-Verificacao -Id desligamentos -Nome 'Desligamentos inesperados' -Icone energia -Limite 20 -Coletar {
+        $eventos = Get-Eventos -Max 200 -Filtro @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-30) }
+        @{ Quedas = @(foreach ($e in $eventos) {
+            $campos = @{}
+            foreach ($c in ([xml]$e.ToXml()).Event.EventData.Data) { $campos[$c.Name] = $c.'#text' }
+            @{ Data = $e.TimeCreated; Codigo = [long]$campos.BugcheckCode; Botao = "$($campos.PowerButtonTimestamp)" -notin '', '0' }
+        }) }
+    } -Avaliar {
+        param($d)
+        $quedas = @($d.Quedas | Where-Object { $_ })
+        if (-not $quedas.Count) { return New-Resultado -Id desligamentos -Estado certo -Texto 'Nenhum desligamento inesperado em 30 dias' }
+        $botao = 0; $azul = 0; $sem = 0
+        $linhas = foreach ($q in $quedas) {
+            # com código de erro foi tela azul, mesmo que depois alguém tenha segurado o botão
+            if ($q.Codigo) { $azul++; $tipo = 'tela azul, código 0x{0:X}' -f [long]$q.Codigo }
+            elseif ($q.Botao) { $botao++; $tipo = 'botão de ligar segurado' }
+            else { $sem++; $tipo = 'sem causa registrada' }
+            "$(Format-DataEvento $q.Data): $tipo"
+        }
+        $partes = @(
+            if ($botao) { "$botao com o botão de ligar segurado" }
+            if ($azul)  { "$azul com tela azul" }
+            if ($sem)   { "$sem sem causa registrada" }
+        )
+        $n = $quedas.Count
+        $titulo = if ($n -eq 1) { '1 desligamento inesperado' } else { "$n desligamentos inesperados" }
+        New-Resultado -Id desligamentos -Estado $(if ($n -ge 3) { 'urgente' } else { 'atencao' }) `
+            -Texto "$titulo em 30 dias: $($partes -join ', ')" -Detalhe ($linhas -join "`n") `
+            -Dados @{ Total = $n; Botao = $botao; TelaAzul = $azul; SemCausa = $sem }
+    }
+
+    Add-Verificacao -Id telasazuis -Nome 'Telas azuis' -Icone telaazul -Limite 20 -Coletar {
+        $eventos = Get-Eventos -Max 200 -Filtro @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = (Get-Date).AddDays(-30) }
+        @{ Eventos = @(foreach ($e in $eventos) {
+            # o primeiro campo é o código seguido dos parâmetros: "0x00000101 (0x..., ...)"
+            $codigo = if ("$($e.Properties[0].Value)" -match '^\s*(0x[0-9a-fA-F]+)') { [Convert]::ToInt64($Matches[1], 16) }
+            @{ Data = $e.TimeCreated; Codigo = $codigo }
+        }) }
+    } -Avaliar {
+        param($d)
+        $eventos = @($d.Eventos | Where-Object { $_ })
+        if (-not $eventos.Count) { return New-Resultado -Id telasazuis -Estado certo -Texto 'Nenhuma tela azul em 30 dias' }
+        $linhas = foreach ($e in $eventos) {
+            if ($null -eq $e.Codigo) { "$(Format-DataEvento $e.Data): código não registrado" }
+            else {
+                $codigo = '0x{0:X}' -f [long]$e.Codigo
+                $porque = $Global:CodigosTelaAzul[$codigo]
+                if (-not $porque) { $porque = 'código sem explicação nesta lista' }
+                "$(Format-DataEvento $e.Data): $codigo, $porque"
+            }
+        }
+        $n = $eventos.Count
+        $titulo = if ($n -eq 1) { '1 tela azul em 30 dias' } else { "$n telas azuis em 30 dias" }
+        New-Resultado -Id telasazuis -Estado urgente -Texto $titulo -Detalhe ($linhas -join "`n") -Dados @{ Total = $n } -Correcao sfc
+    }
+    # roda dentro da thread de cada verificação
+    $Global:DiagTrabalho = {
+        param($Motor, $Coletar)
+        $ErrorActionPreference = 'Stop'
+        try {
+            . ([scriptblock]::Create($Motor))
+            $dados = @(& ([scriptblock]::Create($Coletar))) | Where-Object { $_ -is [Collections.IDictionary] } | Select-Object -Last 1
+            if ($null -eq $dados) { throw 'a coleta não devolveu dados' }
+            @{ Dados = $dados }
+        } catch {
+            @{ Motivo = Get-MotivoErro $_; Erro = $_.Exception.Message }
+        }
+    }.ToString()
+
+    function New-NaoVerificado([string]$Id, [string]$Motivo, [string]$Detalhe) {
+        $texto = switch ($Motivo) {
+            'tempo'     { 'Demorou demais para responder' }
+            'permissao' { 'Sem permissão para verificar' }
+            'cancelado' { 'Verificação cancelada' }
+            default     { 'Não deu para verificar' }
+        }
+        New-Resultado -Id $Id -Estado naoverificado -Texto $texto -Motivo $Motivo -Detalhe $Detalhe
+    }
+
+    # Devolve um resultado por verificação, na ordem do registro. $Controle.Cancelar = $true interrompe.
+    # $AoMudar recebe ($id, $fase, $resultado), com fase 'inicio' ou 'fim', na thread de quem chamou.
+    function Invoke-Verificacoes {
+        param([string[]]$Ids, [int]$LimiteGeral = 60, [int]$Paralelo = 4, [hashtable]$Controle, [scriptblock]$AoMudar)
+        $sel = @($Global:Verificacoes | Where-Object { if ($Ids) { $Ids -contains $_.Id } else { -not $_.SobDemanda } })
+        if (-not $sel.Count) { return }
+
+        $feitos = @{}
+        $fila   = New-Object Collections.Queue
+        foreach ($v in $sel) { $fila.Enqueue($v) }
+        $ativos = New-Object Collections.ArrayList
+        $presos = 0
+        $avisar = {
+            param($id, $fase, $resultado)
+            if ($AoMudar) { try { $null = & $AoMudar $id $fase $resultado } catch { Write-Warning "AoMudar: $($_.Exception.Message)" } }
+        }
+        $fechar = { param($id, $resultado) $feitos[$id] = $resultado; & $avisar $id 'fim' $resultado }
+        # consulta presa não dá para interromper: pede para parar e segue sem esperar
+        $largar = { param($a, $motivo) [void]$a.Ps.BeginStop($null, $null); $ativos.Remove($a); & $fechar $a.V.Id (New-NaoVerificado $a.V.Id $motivo) }
+
+        # o pool tem vaga para todas, senão uma consulta presa seguraria a fila; o $Paralelo é controlado no laço
+        $pool = [runspacefactory]::CreateRunspacePool(1, $sel.Count)
+        $pool.Open()
+        $relogio = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            while ($fila.Count -or $ativos.Count) {
+                # primeiro colhe o que já terminou, para não perder nada no cancelamento
+                foreach ($a in @($ativos | Where-Object { $_.Handle.IsCompleted })) {
+                    $ativos.Remove($a)
+                    try {
+                        $saida = @($a.Ps.EndInvoke($a.Handle))[-1]
+                        if ($saida.Motivo) { $r = New-NaoVerificado $a.V.Id $saida.Motivo $saida.Erro }
+                        else {
+                            $r = @(& $a.V.Avaliar $saida.Dados)[-1]
+                            if (-not $r.Estado) { throw 'a avaliação não devolveu resultado' }
+                        }
+                    } catch { $r = New-NaoVerificado $a.V.Id 'erro' $_.Exception.Message }
+                    $a.Ps.Dispose()
+                    & $fechar $a.V.Id $r
+                }
+
+                $parar = if ($Controle -and $Controle.Cancelar) { 'cancelado' } elseif ($relogio.Elapsed.TotalSeconds -ge $LimiteGeral) { 'tempo' }
+                if ($parar) {
+                    foreach ($a in @($ativos)) { $presos++; & $largar $a $parar }
+                    while ($fila.Count) { $v = $fila.Dequeue(); & $fechar $v.Id (New-NaoVerificado $v.Id $parar) }
+                    break
+                }
+                foreach ($a in @($ativos | Where-Object { $_.Relogio.Elapsed.TotalSeconds -ge $_.V.Limite })) { $presos++; & $largar $a 'tempo' }
+
+                while ($fila.Count -and $ativos.Count -lt $Paralelo -and -not ($Controle -and $Controle.Cancelar)) {
+                    $v = $fila.Dequeue()
+                    & $avisar $v.Id 'inicio' $null
+                    $ps = [powershell]::Create()
+                    $ps.RunspacePool = $pool
+                    [void]$ps.AddScript($Global:DiagTrabalho).AddArgument($Global:DiagTexto).AddArgument($v.Coletar.ToString())
+                    [void]$ativos.Add([pscustomobject]@{ V = $v; Ps = $ps; Handle = $ps.BeginInvoke(); Relogio = [Diagnostics.Stopwatch]::StartNew() })
+                }
+                if ($ativos.Count) { Start-Sleep -Milliseconds 30 }
+            }
+        } finally {
+            # fechar esperando travaria junto com a consulta presa
+            if ($presos -or $ativos.Count) { [void]$pool.BeginClose($null, $null) } else { $pool.Dispose() }
+        }
+        foreach ($v in $sel) { $feitos[$v.Id] }
+    }
+}
+
+. $DiagLibrary
 # ---------------------------------------------------------------- modo linha de comando
 if ($List) {
     $modeCol = @{ n = 'Modos'; e = { $id = $_.Id; ($Global:Modes.Keys | Where-Object { $Global:Modes[$_].Ids -contains $id }) -join ',' } }
