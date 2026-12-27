@@ -22,6 +22,7 @@ function Initialize-Ligacao {
     $Ligacao.Lido = @{}; $Ligacao.Lendo = @{}; $Ligacao.Passo = @{}; $Ligacao.Legenda = @{}
     $Ligacao.Config = $Global:ArquivoConfig
     $Ligacao.MedidorFps = $fpsWorker
+    $Ligacao.EsperaBitLocker = 8
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -307,9 +308,18 @@ function Start-FerramentaReal($Item, $Botao) {
 
 function Confirm-ReparoReal {
     if (-not $Ligacao.Admin) { Show-Aviso 'Precisa abrir o TurboPC como administrador' 'Sem isso o reparo completo não roda.'; return }
-    Show-Confirmacao -Titulo 'Reparo completo?' -Acao 'Começar' -AoConfirmar { Start-ReparoReal } -Texto (
-        'Pode levar mais de 1 hora. Deixe o PC na tomada. Dá para parar entre uma etapa e outra. ' +
-        'Conserta arquivos do Windows danificados; não promete deixar o PC mais rápido.')
+    # o aviso do BitLocker vem antes de começar; sem resposta em poucos segundos, segue sem ele
+    if ($Ligacao.PerguntandoBitLocker) { return }
+    $Ligacao.PerguntandoBitLocker = $true
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite $Ligacao.EsperaBitLocker -Corpo { @{ Estado = (Get-EstadoBitLocker).Estado; Aviso = $Global:AvisoBitLocker } } -AoFim {
+        param($t, $fim, $erro)
+        $Ligacao.PerguntandoBitLocker = $false
+        if ($App.Confirmacao) { return }
+        $texto = 'Pode levar mais de 1 hora. Deixe o PC na tomada. Dá para parar entre uma etapa e outra. ' +
+            'Conserta arquivos do Windows danificados; não promete deixar o PC mais rápido.'
+        if ($fim.Estado -eq 'ligado') { $texto += "`n`n$($fim.Aviso)" }
+        Show-Confirmacao -Titulo 'Reparo completo?' -Acao 'Começar' -AoConfirmar { Start-ReparoReal } -Texto $texto
+    }
 }
 
 function Start-ReparoReal {

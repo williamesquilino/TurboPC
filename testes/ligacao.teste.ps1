@@ -268,14 +268,17 @@ function Get-EtapasPadrao {
         sfc    = { @{ Ok = `$true; Situacao = 'intacto'; Mensagem = 'Arquivos íntegros' } }
     }
 }
+function Get-EstadoBitLocker { @{ Estado = 'desligado' } }
 "@
 $cincoEtapas = 'Saúde do disco', 'Ponto de restauração', 'Verificação do disco (chkdsk)', 'Imagem do Windows (DISM)', 'Arquivos do sistema (SFC)'
 
 Teste 'reparo completo avisa a duracao antes e mostra as cinco etapas' {
     $null = New-JanelaLigada $etapasFalsas
     Show-Tela 'reparar'; Push-Botao (Get-PorNome 'Ferramentas'); Push-Botao (Get-PorNome 'Começar: Reparo completo')
+    Wait-Ate { $App.Confirmacao }
     Verdade (-not (Test-Ocupado))
     Verdade (@(Get-Textos $UI.Camada | Where-Object { $_ -like '*mais de 1 hora*' }).Count)
+    Verdade (-not (@(Get-Textos $UI.Camada) -like '*BitLocker*'))
     Push-Botao (Get-PorNome 'Começar' $UI.Camada)
     Assert-Texto $cincoEtapas
     Wait-Trabalho
@@ -708,5 +711,31 @@ Teste 'teste de FPS confirma, mede fora da janela com o medidor injetado e guard
         Verdade ((Get-Textos $UI.Camada) -contains '120 FPS em média, 90 no 1% mais baixo.')
         Igual 1 @(Get-FpsHistory).Count
     } finally { Remove-Item $Global:FpsFile -ErrorAction SilentlyContinue; $Global:FpsFile = $arquivoAntes }
+}
+
+# ------------------------------------------------------------ BitLocker e quem pesa
+
+Teste 'com o BitLocker ligado o aviso aparece antes de comecar o reparo completo' {
+    $null = New-JanelaLigada "$etapasFalsas`r`nfunction Get-EstadoBitLocker { @{ Estado = 'ligado' } }"
+    Confirm-ReparoReal
+    Wait-Ate { $App.Confirmacao }
+    Verdade (@(Get-Textos $UI.Camada | Where-Object { $_.Contains($Global:AvisoBitLocker) }).Count)
+    Verdade (-not (Test-Ocupado))
+}
+Teste 'BitLocker que nao responde nao trava o comeco do reparo' {
+    $null = New-JanelaLigada "$etapasFalsas`r`nfunction Get-EstadoBitLocker { Start-Sleep 20 }"
+    $Ligacao.EsperaBitLocker = 1
+    Confirm-ReparoReal; Confirm-ReparoReal
+    Wait-Ate { $App.Confirmacao } 10
+    Verdade (Get-PorNome 'Começar' $UI.Camada)
+}
+Teste 'lentidao mostra as causas novas e quem mais pesa, com texto que quebra em vez de cortar' {
+    $longo = 'Um programa indesejado está usando o processador o tempo todo e esta frase é comprida de propósito para quebrar em mais de uma linha'
+    $trocas = @($semVerificacoes
+        New-VerificacaoFalsa lentidao 'Lentidão' "New-Resultado -Id lentidao -Estado atencao -Texto '$longo' -Dados @{ SemCausa = `$false; Causas = @(@{ Id = 'indesejado'; Confianca = 'provavel'; Texto = '$longo'; Provas = @('$longo'); Sugestoes = @('$longo') }); QuemPesa = @(@{ Nome = 'ProgramaPesado'; Sustentado = 61.4 }) }") -join "`r`n"
+    $null = New-JanelaLigada $trocas
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Quem mais pesa no processador', 'ProgramaPesado (61%)', $longo
+    foreach ($t in Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -eq $longo }) { Igual 'Wrap' $t.TextWrapping }
 }
 
