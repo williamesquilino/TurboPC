@@ -1,11 +1,11 @@
 ﻿# [parte] Peças das telas: ícone, botão, chave, cartão, linha, girador e movimento
-# Quem monta uma tela usa só estas funções. $Leve vem de janela.ps1: com ele, nada se move além do girador.
+# Quem monta uma tela usa só estas funções. $App.Leve vem de janela.ps1: com ele, nada se move além do girador.
 
 function Get-Duracao([int]$Ms) { [Windows.Duration][TimeSpan]::FromMilliseconds($Ms) }
 
 # Anima um número com a curva do protótipo (0.32, 0.72, 0, 1). Em modo leve aplica o valor final direto.
 function Start-Animacao($Alvo, $Propriedade, [double]$Para, [int]$Ms, $De = $null, [scriptblock]$AoTerminar) {
-    if ($Leve) {
+    if ($App.Leve) {
         $Alvo.BeginAnimation($Propriedade, $null); $Alvo.SetValue($Propriedade, $Para)
         if ($AoTerminar) { & $AoTerminar }
         return
@@ -24,7 +24,7 @@ function Start-Animacao($Alvo, $Propriedade, [double]$Para, [int]$Ms, $De = $nul
 
 # Surgir de leve: opacidade e um pequeno deslocamento para cima (ou crescimento, para ícones)
 function Start-Surgir($Elemento, [int]$Ms = 320, [switch]$Crescer) {
-    if ($Leve) { return }
+    if ($App.Leve) { return }
     if ($Crescer) {
         $t = New-Object Windows.Media.ScaleTransform 1, 1
         $Elemento.RenderTransformOrigin = '0.5,0.5'; $Elemento.RenderTransform = $t
@@ -209,7 +209,7 @@ function Set-Recolhido($Elemento, [bool]$Recolher, [scriptblock]$AoTerminar) {
         $Elemento.Measure((New-Object Windows.Size ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
         $h = $Elemento.DesiredSize.Height
         Start-Animacao $Elemento ([Windows.UIElement]::OpacityProperty) 1 250 0
-        if (-not $Leve) {
+        if (-not $App.Leve) {
             $anim = New-Object Windows.Media.Animation.DoubleAnimation 0, $h, (Get-Duracao 340)
             $anim.FillBehavior = 'Stop'
             $Elemento.BeginAnimation($altura, $anim)

@@ -71,20 +71,72 @@ Teste 'XAML carrega em thread STA e todas as telas montam nos dois temas' {
     finally { $ps.Dispose(); $rs.Dispose() }
 }
 
+function New-JanelaMontada {
+    Register-TelasExemplo; $j = New-Janela -SemMovimento
+    $j.Content.Measure((New-Object Windows.Size 960, 640)); $j.Content.Arrange((New-Object Windows.Rect 0, 0, 960, 640)); $j.Content.UpdateLayout()
+    $j
+}
+function Get-Caixa($Elemento, $Base) { $Elemento.TransformToAncestor($Base).TransformBounds((New-Object Windows.Rect (New-Object Windows.Size $Elemento.ActualWidth, $Elemento.ActualHeight))) }
+
+Teste 'conteudo rola ate a borda da janela e o respiro fica no fim' {
+    $j = New-JanelaMontada; Show-Tela 'reparar'; $j.Content.UpdateLayout()
+    $rolagem = $UI.Conteudo
+    Igual 640 (Get-Caixa $rolagem $j.Content).Bottom
+    $areaVisivel = $rolagem.Template.FindName('PART_ScrollContentPresenter', $rolagem)
+    Igual 640 (Get-Caixa $areaVisivel $j.Content).Bottom
+    Igual 24 $rolagem.Content.Margin.Bottom
+    $barra = $rolagem.Template.FindName('PART_VerticalScrollBar', $rolagem)
+    Igual 45 (Get-Caixa $barra $j.Content).Top; Igual 640 (Get-Caixa $barra $j.Content).Bottom
+}
+Teste 'botoes da janela na mesma linha do titulo, ate a borda de cima e da direita' {
+    $j = New-JanelaMontada
+    $meio = { param($e) $c = Get-Caixa $e $j.Content; ($c.Top + $c.Bottom) / 2 }
+    foreach ($n in 'BotaoMenu', 'BotaoTema', 'BotaoMinimizar', 'BotaoMaximizar', 'BotaoFechar') { Igual 22 (& $meio $UI[$n]) }
+    foreach ($n in 'BotaoMinimizar', 'BotaoMaximizar', 'BotaoFechar') { Igual 0 (Get-Caixa $UI[$n] $j.Content).Top; Igual 44 (Get-Caixa $UI[$n] $j.Content).Height }
+    Igual 960 (Get-Caixa $UI.BotaoFechar $j.Content).Right
+}
+Teste 'maximizada ocupa a area de trabalho, sem cobrir a barra de tarefas' {
+    # pergunta à própria janela (sem mostrá-la) o tamanho máximo que ela informa ao Windows
+    Register-TelasExemplo; $j = New-Janela -SemMovimento
+    $j.WindowStartupLocation = 'Manual'; $j.Left = 0; $j.Top = 0
+    $h = (New-Object Windows.Interop.WindowInteropHelper $j).EnsureHandle()
+    if (-not ('TesteUser32' -as [type])) {
+        $modulo = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'TesteUser32'), 'Run').DefineDynamicModule('TesteUser32')
+        $tipo = $modulo.DefineType('TesteUser32', 'Public')
+        $m = $tipo.DefinePInvokeMethod('SendMessageW', 'user32.dll', 'Public,Static,PinvokeImpl', 'Standard', [IntPtr], [type[]]@([IntPtr], [int], [IntPtr], [IntPtr]), 'Winapi', 'Unicode')
+        $m.SetImplementationFlags('PreserveSig')
+        [void]$tipo.CreateType()
+    }
+    $info = [Runtime.InteropServices.Marshal]::AllocHGlobal(40)
+    try {
+        foreach ($i in 0..9) { [Runtime.InteropServices.Marshal]::WriteInt32($info, 4 * $i, 0) }
+        [void]('TesteUser32' -as [type])::SendMessageW($h, 0x24, [IntPtr]::Zero, $info)
+        $v = foreach ($p in 8, 12, 16, 20, 24, 28) { [Runtime.InteropServices.Marshal]::ReadInt32($info, $p) }
+    } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($info); $j.Close() }
+    $area = [Windows.SystemParameters]::WorkArea
+    $escala = [Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / [Windows.SystemParameters]::PrimaryScreenWidth
+    $cheia = $area.Height -eq [Windows.SystemParameters]::PrimaryScreenHeight
+    Igual ([math]::Round($area.Width * $escala)) $v[0]
+    Igual ([math]::Round($area.Height * $escala) - [int]$cheia) $v[1]
+    Igual ([math]::Round($area.X * $escala)) $v[2]
+    Igual ([math]::Round($area.Y * $escala)) $v[3]
+    Igual ([int](960 * $escala)) $v[4]; Igual ([int](640 * $escala)) $v[5]
+}
+
 Teste 'menu comeca fechado, abre com 204 e fecha com 56' {
-    Register-TelasExemplo; $null = New-Janela -Leve
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
     Igual 56 $UI.Menu.Width
     Set-Menu $true; Igual 204 $UI.Menu.Width
     Set-Menu $false; Igual 56 $UI.Menu.Width
 }
 Teste 'Esc fecha o menu aberto' {
-    Register-TelasExemplo; $null = New-Janela -Leve
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
     Set-Menu $true
     Verdade (Invoke-Tecla 'Escape'); Igual 56 $UI.Menu.Width
     Igual $false (Invoke-Tecla 'Escape')
 }
 Teste 'botoes so de icone tem dica e nome' {
-    Register-TelasExemplo; $j = New-Janela -Leve
+    Register-TelasExemplo; $j = New-Janela -SemMovimento
     function Get-Botoes($e) {
         if ($e -is [Windows.Controls.Primitives.ButtonBase]) { $e }
         foreach ($f in [Windows.LogicalTreeHelper]::GetChildren($e)) { if ($f -is [Windows.DependencyObject]) { Get-Botoes $f } }
@@ -106,7 +158,7 @@ Teste 'botao gira, confirma e volta ao normal' {
     Verdade $b.IsEnabled; Verdade ([object]::ReferenceEquals($antes, $b.Content))
 }
 Teste 'ponto vermelho some quando nao ha problema' {
-    Register-TelasExemplo; $null = New-Janela -Leve
+    Register-TelasExemplo; $null = New-Janela -SemMovimento
     Igual 'Visible' $UI.Ponto.Visibility
     Set-PontoReparar $false; Igual 'Collapsed' $UI.Ponto.Visibility
 }

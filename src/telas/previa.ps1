@@ -90,7 +90,7 @@ function New-Medidor([string]$Icone, [int]$Valor, [string]$Legenda, [string]$Nom
     $cheio.CornerRadius = 2
     $cheio.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'Azul')
     [void]$barra.Children.Add($fundo); [void]$barra.Children.Add($cheio)
-    if (-not $Leve) {
+    if (-not $App.Leve) {
         $escala = New-Object Windows.Media.ScaleTransform 1, 1
         $cheio.RenderTransform = $escala
         Start-Animacao $escala ([Windows.Media.ScaleTransform]::ScaleXProperty) 1 700 0
@@ -133,16 +133,16 @@ function New-LinhaProblema($Problema) {
             Set-BotaoEstado $this girando
             Start-Depois 1100 {
                 param($d)
-                if ($d.Visita -ne $Visita) { return }
+                if ($d.Visita -ne $App.Visita) { return }
                 Set-BotaoEstado $d.Botao feito
                 Start-Depois 600 {
                     param($d)
-                    if ($d.Visita -ne $Visita) { return }
+                    if ($d.Visita -ne $App.Visita) { return }
                     $PreviaCorrigidos[$d.Botao.Uid] = $true
                     Set-Recolhido $d.Botao.Tag $true
                     if (@($PreviaProblemas | Where-Object { -not $PreviaCorrigidos[$_.Texto] }).Count -eq 0) { Set-PontoReparar $false }
                 } $d
-            } @{ Botao = $this; Visita = $Visita }
+            } @{ Botao = $this; Visita = $App.Visita }
         })
     }
     $bloco
@@ -161,7 +161,7 @@ function New-ListaProblemas {
 
 # Mostra um passo de cada vez no centro da tela e, no fim, abre Reparar
 function Show-PassoDaVerificacao($d) {
-    if ($d.Visita -ne $Visita) { return }
+    if ($d.Visita -ne $App.Visita) { return }
     if ($d.N -ge $d.Passos.Count) { Show-Tela 'reparar'; return }
     $icone, $texto = $d.Passos[$d.N]
     $d.Circulo.Children[$d.Circulo.Children.Count - 1].Child = $i = New-Icone $icone -Tamanho 34
@@ -183,18 +183,19 @@ function New-TelaDeEspera {
     [Windows.Automation.AutomationProperties]::SetLiveSetting($legenda, 'Polite')
     [void]$caixa.Children.Add($circulo); [void]$caixa.Children.Add($legenda)
     $quadro = New-Object Windows.Controls.Grid
-    $quadro.Height = 546   # cabe na janela mínima sem criar barra de rolagem
+    # acompanha a altura visível: fica no meio da janela sem criar barra de rolagem
+    [void]$quadro.SetBinding([Windows.FrameworkElement]::HeightProperty, (New-Object Windows.Data.Binding 'ViewportHeight' -Property @{ Source = $UI.Conteudo }))
     [void]$quadro.Children.Add($caixa)
     @{ Quadro = $quadro; Circulo = $circulo; Legenda = $legenda }
 }
 
 function Start-Verificacao([object[]]$Passos) {
-    $script:Visita++
+    $App.Visita++
     $t = New-TelaDeEspera
     $UI.Conteudo.Content = $t.Quadro
     $UI.Conteudo.ScrollToTop()
     Start-Surgir $t.Quadro 300
-    Show-PassoDaVerificacao @{ Passos = $Passos; N = 0; Visita = $Visita; Circulo = $t.Circulo; Legenda = $t.Legenda }
+    Show-PassoDaVerificacao @{ Passos = $Passos; N = 0; Visita = $App.Visita; Circulo = $t.Circulo; Legenda = $t.Legenda }
 }
 
 function New-BotaoVerificar {

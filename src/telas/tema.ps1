@@ -1,6 +1,9 @@
 ﻿# [parte] Cores, tema do Windows e modo leve
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
+# Estado da janela. Hashtable para valer em qualquer escopo (o executor de testes carrega as partes dentro de um bloco).
+$App = @{ Janela = $null; Leve = $false; Tela = 'inicio'; Tema = 'claro'; MenuAberto = $false; Visita = 0 }
+
 $TemaNomes = 'Janela', 'Fundo', 'Cartao', 'Linha', 'Texto', 'Texto2', 'Azul', 'SobreAzul', 'Selecao', 'Borda', 'Erro', 'Alerta', 'Certo', 'Barra'
 $TemaCores = @{
     claro  = '#F3F3F3', '#FAFAFA', '#FFFFFF', '#E8E8E8', '#1B1B1B', '#5D5D5D', '#005FB8', '#FFFFFF', '#E6E6E6', '#D4D4D4', '#C42B1C', '#9D5D00', '#0F7B0F', '#E4E4E4'
@@ -30,17 +33,17 @@ function Test-ModoLeve {
 # Troca os pincéis da janela; quem usa DynamicResource muda sozinho, sem recriar nada.
 function Set-Tema([Parameter(Mandatory)][ValidateSet('claro', 'escuro')][string]$Nome) {
     $cores = Get-Tema $Nome
-    $script:TemaAtual = $Nome
+    $App.Tema = $Nome
     foreach ($k in $TemaNomes) {
         $cor = [Windows.Media.ColorConverter]::ConvertFromString($cores[$k])
-        $antigo = $Janela.Resources[$k]
+        $antigo = $App.Janela.Resources[$k]
         $pincel = [Windows.Media.SolidColorBrush]::new($cor)   # New-Object embrulharia o pincel e o recurso não valeria
-        if ($antigo -and -not $Leve) {
+        if ($antigo -and -not $App.Leve) {
             $anim = New-Object Windows.Media.Animation.ColorAnimation $antigo.Color, $cor, ([Windows.Duration][TimeSpan]::FromMilliseconds(250))
             $anim.FillBehavior = 'Stop'
             $pincel.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $anim)
         }
-        $Janela.Resources[$k] = $pincel   # depois de animar: pincel já guardado na janela pode ser congelado
+        $App.Janela.Resources[$k] = $pincel   # depois de animar: pincel já guardado na janela pode ser congelado
     }
     if ($UI.BotaoTema) {
         $UI.BotaoTema.Content = New-Icone $(if ($Nome -eq 'escuro') { 'weather_sunny_20_regular' } else { 'weather_moon_20_regular' }) -Tamanho 18
