@@ -305,6 +305,8 @@
             $f = Get-FotoProcessos
             if ($f) { [void]$fotos.Add($f) } else { [void]$fotosSem.Add((Get-FotoSemWmi)) }
         }
+        # 10 leituras espalhadas pela medição, para a média valer com o PC em uso
+        $leituraTemp = Start-LeituraTemperatura -Amostras 10 -IntervaloMs ($Segundos * 100)
         $relogio = [Diagnostics.Stopwatch]::StartNew()
         . $amostrar
         . $fotografar
@@ -431,6 +433,7 @@
                 LimiteCpu = Get-EventosContados @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 })
             }
             Mudancas   = @(Get-Mudancas "$chave")
+            Temperatura = $(if ($leituraTemp) { ConvertTo-LeituraCpu @(Receive-LeituraTemperatura $leituraTemp 5000) })
             WmiMudo    = [bool]$Global:WmiMudo
             ClientesWmi = @(if ($Global:WmiMudo) { Get-ClientesWmi })
             Antivirus  = $antivirus
@@ -493,6 +496,7 @@
         $flags = (Get-Contador Win32_PerfRawData_Counters_ProcessorInformation 'Name,PerformanceLimitFlags' "WHERE Name='_Total'").PerformanceLimitFlags
         Close-SessaoWmi
         @{
+            Processador = $(try { Get-TemperaturaCpu } catch { $null })
             Placa     = Get-TemperaturaNvidia
             Discos    = $discos
             LimiteCpu = @{ Flags = $flags; Eventos = Get-EventosContados @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 }) }
@@ -500,14 +504,22 @@
     } -Avaliar {
         param($d)
         $lidos = @($d.Discos | Where-Object { $_ -and $null -ne $_.Temperatura })
-        $dados = @{ Placa = $d.Placa; Discos = $lidos; LimiteCpu = $d.LimiteCpu; Processador = $null; PrecisaDriver = $true }
-        if ($null -eq $d.Placa -and -not $lidos.Count) {
+        $cpu = if ($null -ne $d.Processador.Media) { $d.Processador }
+        $dados = @{ Placa = $d.Placa; Discos = $lidos; LimiteCpu = $d.LimiteCpu; Processador = $cpu
+                    PrecisaDriver = $(if ($d.Processador) { [bool]$d.Processador.PrecisaDriver } else { $true }) }
+        if ($null -eq $d.Placa -and -not $lidos.Count -and -not $cpu) {
             return New-Resultado -Id temperatura -Estado naoverificado -Texto 'Não deu para ler a temperatura da placa de vídeo nem do disco' -Motivo erro -Dados $dados
         }
         $quente = @(); $muito = $d.Placa -ge 92
+        if ($cpu) {
+            $faixa = Get-FaixaCpu $cpu.Media $cpu.Limite
+            if ($faixa -ne 'certo') { $quente += "Processador quente: $([math]::Round($cpu.Media)) °C" }
+            if ($faixa -eq 'urgente') { $muito = $true }
+        }
         if ($d.Placa -ge 85) { $quente += "Placa de vídeo quente: $($d.Placa) °C" }
         foreach ($x in $lidos) { if ($x.Tipo -eq 'SSD' -and $x.Temperatura -ge 70) { $quente += "SSD quente: $($x.Temperatura) °C" } }
         $leituras = @(
+            if ($cpu) { "processador $([math]::Round($cpu.Media)) °C" }
             if ($null -ne $d.Placa) { "placa de vídeo $($d.Placa) °C" }
             foreach ($x in $lidos) { "disco $($x.Temperatura) °C" }
         )
