@@ -130,3 +130,12 @@ Desenvolvimento;Node.js LTS;OpenJS.NodeJS.LTS;nodejs-lts;^Node\.js;JavaScript fo
         if ($Bytes -ge 1GB) { [string]::Format($br, '{0:0.#} GB', $Bytes / 1GB) }
         else { [string]::Format($br, '{0:0} MB', [math]::Max(1, $Bytes / 1MB)) }
     }
+
+    # Área de Trabalho de quem está logado (pode estar no OneDrive); sem outro usuário, a da conta atual
+    function Get-UserDesktop {
+        if (-not $Global:UserHive) { return [Environment]::GetFolderPath('Desktop') }
+        $key = Get-Item (Resolve-UserPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') -ErrorAction SilentlyContinue
+        $raw = if ($key) { [string]$key.GetValue('Desktop', $null, 'DoNotExpandEnvironmentNames') }
+        $path = if ($raw) { $raw -replace '%USERPROFILE%', $Global:TargetProfile } else { "$($Global:TargetProfile)\Desktop" }
+        if (Test-Path -LiteralPath $path) { $path } else { "$($Global:TargetProfile)\Desktop" }
+    }

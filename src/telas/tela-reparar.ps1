@@ -138,9 +138,20 @@ function New-TelaReparar([hashtable]$Dados) {
     if ($certos) {
         New-Secao 'Sem problema'
         New-Lista @(foreach ($r in $certos) {
-            $ok = New-Icone 'checkmark_circle_20_filled' -Cor 'Certo'
-            Set-Nome $ok 'Sem problema'
-            $linha = New-Linha -Icone (Get-IconeDaVerificacao $r.Icone) -Texto $r.Nome -Direita $ok
+            # temperatura só de placa e disco não leva o certo: o processador ficou sem medir
+            if ($r.Id -eq 'temperatura' -and $r.Dados -and $null -eq $r.Dados.Processador) {
+                $medir = $null
+                if ($Dados.Acoes.AtivarTemperatura) {
+                    $medir = New-Botao 'Medir o processador'
+                    $medir.Tag = $Dados
+                    $medir.add_Click({ Invoke-Acao $this.Tag 'AtivarTemperatura' })
+                }
+                $linha = New-Linha -Icone (Get-IconeDaVerificacao $r.Icone) -Texto $r.Nome -Detalhe 'Processador não medido' -Direita $medir
+            } else {
+                $ok = New-Icone 'checkmark_circle_20_filled' -Cor 'Certo'
+                Set-Nome $ok 'Sem problema'
+                $linha = New-Linha -Icone (Get-IconeDaVerificacao $r.Icone) -Texto $r.Nome -Direita $ok
+            }
             $linha.ToolTip = New-Dica $r.Texto
             $linha })
     }

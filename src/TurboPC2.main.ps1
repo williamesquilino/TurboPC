@@ -1,6 +1,6 @@
 ﻿# [parte] Entrada da janela nova (2.0). Gere com: build.ps1 -Novo. Não substitui o TurboPC.ps1.
 # Uso:
-#   TurboPC2.ps1                  -> Início e Reparar ligados ao PC (reparos só com administrador)
+#   TurboPC2.ps1                  -> pede administrador; se for negado, abre só para leitura
 #   TurboPC2.ps1 -Exemplo         -> prévia com as 9 telas e dados inventados; não lê nem muda nada no PC
 #   TurboPC2.ps1 -Foto <pasta>    -> salva PNG das telas, sem mostrar janela, e fecha (com ou sem -Exemplo)
 #   TurboPC2.ps1 -Medir           -> fora da área visível, mede o tempo até a janela aparecer e, sem -Exemplo,
@@ -8,6 +8,14 @@
 #Requires -Version 5.1
 param([string]$Foto, [switch]$Medir, [switch]$Exemplo)
 $ErrorActionPreference = 'Stop'
+
+# Fotos, medida e prévia só leem: não pedem nada
+$log = $null
+if (-not ($Exemplo -or $Foto -or $Medir)) {
+    $ModoLeituraSeNegar = $true
+#include core/elevacao.ps1
+    $log = $Global:TLogFile
+}
 
 #include telas/tema.ps1
 #include telas/icones.ps1
@@ -25,6 +33,15 @@ $ErrorActionPreference = 'Stop'
 #include telas/previa.ps1
 #include telas/ligacao.ps1
 
+# dados das telas: também vão como texto para as outras threads
+#include dados/base.ps1
+#include dados/limpeza.ps1
+#include dados/jogos.ps1
+#include dados/programas.ps1
+#include dados/historico.ps1
+#include dados/config.ps1
+#include dados/fim.ps1
+
 $AppVersion = '2.0'
 
 # A biblioteca de tarefas consulta o PC ao carregar: fica guardada como texto e só as outras threads a rodam,
@@ -40,7 +57,6 @@ $BibliotecaCompleta = {
 #include biblioteca/modos.ps1
 #include biblioteca/estado.ps1
 #include biblioteca/execucao.ps1
-#include interface/inicializacao.ps1
 }
 
 # o motor não consulta nada ao carregar
@@ -178,14 +194,13 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Ro
 
 if ($Exemplo) { Register-TelasExemplo }
 else {
-    $log = $null
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if ($admin) {
+    if ($admin -and -not $log) {
         $pastaLog = Join-Path $env:ProgramData 'TurboPC\logs'
         New-Item -ItemType Directory -Path $pastaLog -Force | Out-Null
         $log = Join-Path $pastaLog ('TurboPC_{0}_{1}.log' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
     }
-    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+    $motor = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
     Initialize-Ligacao -Motor $motor -Biblioteca $BibliotecaCompleta.ToString() -Admin $admin -Log $log
     Register-TelasReais
 }
