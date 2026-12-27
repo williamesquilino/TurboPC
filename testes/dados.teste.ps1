@@ -247,6 +247,7 @@ Teste 'config: nao conseguir gravar devolve falso' {
 # ---------------- formato e carga em outra thread
 
 Teste 'formato: cada item traz as chaves que a tela de exemplo consome' {
+    . (Join-Path $PSScriptRoot '..\src\telas\tela-reparar.ps1')
     . (Join-Path $PSScriptRoot '..\src\telas\previa.ps1')
     $App = @{}
     $ex = New-DadosDeExemplo

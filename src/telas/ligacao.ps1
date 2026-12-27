@@ -18,6 +18,8 @@ function Initialize-Ligacao {
     $Ligacao.Resultados = [ordered]@{}   # o que a tela mostra
     $Ligacao.Motores = [ordered]@{}      # o que o motor devolveu (vai para o relatório)
     $Ligacao.Feitas = New-Object Collections.ArrayList
+    # das outras telas: o que já foi lido, as leituras em curso e o passo de quem demora
+    $Ligacao.Lido = @{}; $Ligacao.Lendo = @{}; $Ligacao.Passo = @{}; $Ligacao.Legenda = @{}
     $Ligacao.Medidas = [ordered]@{
         Processador = @{ Nome = 'Processador'; Icone = 'developer_board_20_regular'; Valor = $null; Legenda = 'Lendo…' }
         Video       = @{ Nome = 'Vídeo'; Icone = 'desktop_20_regular'; Valor = $null; Legenda = 'Lendo…' }
@@ -29,7 +31,6 @@ function Initialize-Ligacao {
         switch ($o) {
             'reiniciar' { Start-Process -FilePath "$env:windir\System32\shutdown.exe" -ArgumentList '/r /t 5' -WindowStyle Hidden }
             'abrirseguranca' { Start-Process 'windowsdefender:' }
-            'limpar' { Start-Process 'ms-settings:storagesense' }
             'atualizacoes' { Start-Process 'ms-settings:windowsupdate' }
             default { Start-Process $o }
         }
@@ -62,12 +63,13 @@ function Test-VezDe([string]$Tipo) {
 # -Solto corre ao lado (leituras); os demais esperam a vez, um de cada vez
 function Start-Trabalho {
     param([Parameter(Mandatory)][string]$Tipo, [Parameter(Mandatory)][scriptblock]$Corpo, [hashtable]$P = @{},
-          [switch]$ComBiblioteca, [switch]$Solto, [scriptblock]$AoRecado, [scriptblock]$AoFim, $Contexto)
+          [switch]$ComBiblioteca, [switch]$Solto, [scriptblock]$AoRecado, [scriptblock]$AoFim, $Contexto,
+          [int]$Limite, [scriptblock]$AoPasso)
     $t = @{
         Tipo = $Tipo; Corpo = $Corpo.ToString(); P = $P; ComBiblioteca = [bool]$ComBiblioteca; AoRecado = $AoRecado; AoFim = $AoFim; Contexto = $Contexto
         Controle = [hashtable]::Synchronized(@{ Cancelar = $false; Parar = $false })
         Recados = New-Object Collections.Concurrent.ConcurrentQueue[object]
-        Lista = @(); Feitos = @{}; Rodando = @{}; Inicio = Get-Date
+        Lista = @(); Feitos = @{}; Rodando = @{}; Inicio = Get-Date; Limite = $Limite; AoPasso = $AoPasso
     }
     if ($Solto) { [void]$Ligacao.Soltos.Add($t); Open-Trabalho $t }
     elseif ($Ligacao.Trabalho) { [void]$Ligacao.Fila.Add($t) }
@@ -102,7 +104,16 @@ function Step-Trabalhos {
                 try { if ($t.AoRecado) { & $t.AoRecado $t $recado } } catch { Write-Warning "recado de $($t.Tipo): $($_.Exception.Message)" }
             }
         }
-        if (-not $terminou) { continue }
+        try { if ($t.AoPasso) { & $t.AoPasso $t } } catch { Write-Warning "passo de $($t.Tipo): $($_.Exception.Message)" }
+        if (-not $terminou) {
+            # leitura presa no Windows não dá para interromper: larga a thread e diz que não respondeu
+            if ($t.Limite -and $Ligacao.Soltos.Contains($t) -and ((Get-Date) - $t.Inicio).TotalSeconds -gt $t.Limite) {
+                $Ligacao.Soltos.Remove($t)
+                [void]$t.Ps.BeginStop($null, $null)
+                try { if ($t.AoFim) { & $t.AoFim $t $null 'o Windows não respondeu' } } catch { Write-Warning "fim de $($t.Tipo): $($_.Exception.Message)" }
+            }
+            continue
+        }
         $fim = $t.Fim; $erro = $t.Erro
         if ($null -eq $fim -and -not $erro) { $erro = 'o trabalho terminou sem resposta' }
         $t.Ps.Dispose(); $t.Rs.CloseAsync()
@@ -232,6 +243,8 @@ function New-EsperaDaVerificacao {
 # ------------------------------------------------------------ corrigir
 
 function Start-CorrecaoReal($Resultado, $Contexto) {
+    # espaço se libera na tela Limpar do próprio TurboPC
+    if ($Resultado.Correcao -eq 'limpar' -and $Telas.Contains('limpar')) { Show-Tela 'limpar'; return }
     $c = $Global:Correcoes | Where-Object { $_.Id -eq $Resultado.Correcao } | Select-Object -First 1
     if (-not $c) { Complete-CorrecaoReal $Contexto @{ Resultado = 'naoresolveu'; Texto = "Não resolveu: correção desconhecida ($($Resultado.Correcao))" }; return }
     if ($c.Tipo -eq 'abrir') {
@@ -335,15 +348,16 @@ function Save-RelatorioReal {
         param($P)
         $AppVersion = $P.Versao
         $html = New-RelatorioHtml -Resultados $P.Resultados -Correcoes $P.Correcoes -Reparo $P.Reparo -Pc (Get-PcRelatorio)
-        $pasta = if ($P.Pasta) { $P.Pasta } else { [Environment]::GetFolderPath('Desktop') }
+        $pasta = if ($P.Pasta) { $P.Pasta } else { Get-UserDesktop }
         [void][IO.Directory]::CreateDirectory($pasta)
         $arquivo = Join-Path $pasta ('Relatorio_TurboPC_{0}.html' -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
         [IO.File]::WriteAllText($arquivo, $html, (New-Object Text.UTF8Encoding $true))
         @{ Arquivo = $arquivo }
     }
     $p = @{ Resultados = @($Ligacao.Motores.Values); Correcoes = @($Ligacao.Feitas); Reparo = $Ligacao.Reparo
-            Pasta = $Ligacao.PastaRelatorio; Versao = $AppVersion }
-    $null = Start-Trabalho -Tipo relatorio -Corpo $corpo -P $p -AoFim {
+            Pasta = $(if ($Ligacao.PastaRelatorio) { $Ligacao.PastaRelatorio } else { $Ligacao.Mesa }); Versao = $AppVersion }
+    # a pasta de quem está logado vem da leitura inicial; sem ela, a biblioteca precisa descobrir
+    $null = Start-Trabalho -Tipo relatorio -Corpo $corpo -P $p -ComBiblioteca:(-not $p.Pasta) -AoFim {
         param($t, $fim, $erro)
         if ($erro) { Show-Aviso 'Não deu para salvar o relatório' $erro; return }
         try { & $Ligacao.Abrir $fim.Arquivo } catch { Show-Aviso 'Relatório salvo' $fim.Arquivo }
@@ -355,14 +369,16 @@ function Save-RelatorioReal {
 function Start-LeituraInicial {
     $corpo = {
         $lido = @{ Dominio = [bool]$Global:IsDomain }
-        try { $lido.Inicializacao = @{ Itens = @(Get-StartupEntries | ForEach-Object { @{ Nome = [IO.Path]::GetFileNameWithoutExtension($_.Name); Ligado = [bool]$_.Enabled } }) } }
+        try { $lido.Mesa = Get-UserDesktop } catch {}
+        try { $lido.Inicializacao = @{ Itens = @(Get-ProgramasDeInicializacao) } }
         catch { $lido.Inicializacao = @{ Erro = $true } }
         try { $lido.Recentes = @{ Itens = @(Get-UndoRuns | Select-Object -First 3 | ForEach-Object { @{ Texto = $_.Label; Data = [datetime]$_.Date } }) } }
         catch { $lido.Recentes = @{ Erro = $true } }
         $lido
     }
-    $null = Start-Trabalho -Tipo leitura -Corpo $corpo -ComBiblioteca -Solto -AoFim {
+    $null = Start-Trabalho -Tipo leitura -Corpo $corpo -ComBiblioteca -Solto -Limite 60 -AoFim {
         param($t, $fim, $erro)
+        if ($fim.Mesa) { $Ligacao.Mesa = $fim.Mesa }
         if ($erro) { $fim = @{ Inicializacao = @{ Erro = $true }; Recentes = @{ Erro = $true } } }
         $Ligacao.Inicializacao = $fim.Inicializacao
         $Ligacao.Recentes = $fim.Recentes
@@ -375,36 +391,47 @@ function Start-LeituraInicial {
 # Lê os medidores a cada 2 s até a janela fechar. Só contadores do Windows, por nome de classe (não traduzido).
 $LeituraDosMedidores = {
     param($P, $Recados, $Controle)
-    $cpuNome = try { ((Get-CimInstance Win32_Processor | Select-Object -First 1).Name -replace '\(R\)|\(TM\)|CPU|Processor| @.*$', '' -replace '\s+', ' ').Trim() } catch { '' }
-    $gpu = try {
-        @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Remote|Virtual|Parsec|Mirage|DisplayLink|Meta ' }) |
-            Sort-Object { if ($_.Name -match 'NVIDIA|Radeon|Arc') { 0 } else { 1 } } | Select-Object -First 1
-    } catch { $null }
-    $gpuNome = if ($gpu) { ($gpu.Name -replace '\(R\)|\(TM\)|NVIDIA |AMD |GeForce ', '').Trim() } else { 'Placa de vídeo' }
+    # toda consulta passa pelo limite do motor (Get-Wmi): WMI parado vira "Não medido", nunca espera sem fim
     $br = [Globalization.CultureInfo]::GetCultureInfo('pt-BR')
+    $cpuNome = $null; $gpuNome = $null; $ciclo = 0
     while (-not $Controle.Cancelar) {
+        # depois de uma consulta presa, só tenta de novo dali a um minuto
+        if ($ciclo++ % 30 -eq 0) {
+            $Global:WmiMudo = $false
+            if (-not $cpuNome) {
+                $p = @(Get-Wmi -Demorada -Consulta { Get-CimInstance Win32_Processor -ErrorAction Stop })[0]
+                if ($p) { $cpuNome = ($p.Name -replace '\(R\)|\(TM\)|CPU|Processor| @.*$', '' -replace '\s+', ' ').Trim() }
+            }
+            if (-not $gpuNome) {
+                $gpu = @(Get-Wmi -Demorada -Consulta { Get-CimInstance Win32_VideoController -ErrorAction Stop }) |
+                    Where-Object { $_ -and $_.Name -notmatch 'Remote|Virtual|Parsec|Mirage|DisplayLink|Meta ' } |
+                    Sort-Object { if ($_.Name -match 'NVIDIA|Radeon|Arc') { 0 } else { 1 } } | Select-Object -First 1
+                if ($gpu) { $gpuNome = ($gpu.Name -replace '\(R\)|\(TM\)|NVIDIA |AMD |GeForce ', '').Trim() }
+            }
+        }
+        $medido = { param($valor, $legenda) @{ Valor = $valor; Legenda = $(if ($null -eq $valor) { 'Não medido' } else { $legenda }) } }
         $m = @{}
-        $v = try { [int][math]::Min(100, (Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorUtility) } catch { $null }
-        $m.Processador = @{ Valor = $v; Legenda = $cpuNome }
+        $c = @(Get-Wmi -Consulta { Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop })[0]
+        $v = if ($c) { [int][math]::Min(100, $c.PercentProcessorUtility) } else { $null }
+        $m.Processador = & $medido $v $(if ($cpuNome) { $cpuNome } else { 'Processador' })
         # como o Gerenciador de Tarefas: soma por motor e mostra o mais ocupado
-        $v = try {
-            $soma = @{}
-            foreach ($e in Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop) { $soma[($e.Name -replace '^pid_\d+_', '')] += [double]$e.UtilizationPercentage }
-            if ($soma.Count) { [int][math]::Min(100, ($soma.Values | Measure-Object -Maximum).Maximum) } else { $null }
-        } catch { $null }
-        $m.Video = @{ Valor = $v; Legenda = $gpuNome }
-        $m.Memoria = try {
-            $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $soma = @{}
+        foreach ($e in @(Get-Wmi -Consulta { Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop })) {
+            if ($e) { $soma[($e.Name -replace '^pid_\d+_', '')] += [double]$e.UtilizationPercentage }
+        }
+        $v = if ($soma.Count) { [int][math]::Min(100, ($soma.Values | Measure-Object -Maximum).Maximum) } else { $null }
+        $m.Video = & $medido $v $(if ($gpuNome) { $gpuNome } else { 'Placa de vídeo' })
+        $os = @(Get-Wmi -Consulta { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop })[0]
+        $m.Memoria = if ($os) {
             $total = $os.TotalVisibleMemorySize / 1MB; $uso = $total - $os.FreePhysicalMemory / 1MB
-            @{ Valor = [int](100 * $uso / $total); Legenda = [string]::Format($br, '{0:N1} de {1:N0} GB', $uso, $total) }
-        } catch { @{ Valor = $null; Legenda = 'Não medido' } }
-        $m.Disco = try {
-            $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
-            @{ Valor = [int](100 * ($d.Size - $d.FreeSpace) / $d.Size); Legenda = [string]::Format($br, '{0:N0} GB livres', $d.FreeSpace / 1GB) }
-        } catch { @{ Valor = $null; Legenda = 'Não medido' } }
+            & $medido ([int](100 * $uso / $total)) ([string]::Format($br, '{0:N1} de {1:N0} GB', $uso, $total))
+        } else { & $medido $null }
+        $d = @(Get-Wmi -Consulta { param($c) Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$c'" -ErrorAction Stop } -Argumentos $env:SystemDrive)[0]
+        $m.Disco = if ($d.Size) { & $medido ([int](100 * ($d.Size - $d.FreeSpace) / $d.Size)) ([string]::Format($br, '{0:N0} GB livres', $d.FreeSpace / 1GB)) } else { & $medido $null }
         $Recados.Enqueue(@{ Medidas = $m })
         foreach ($i in 1..10) { if ($Controle.Cancelar) { break }; Start-Sleep -Milliseconds 200 }
     }
+    Close-SessaoWmi
     @{}
 }
 
@@ -435,8 +462,50 @@ function Get-QuandoFoi([datetime]$Data) {
     else { $Data.ToString('dd MMM', [Globalization.CultureInfo]::GetCultureInfo('pt-BR')) }
 }
 
+# quem negou o administrador só lê: nada muda no PC
+function Test-PodeMudar {
+    if ($Ligacao.Admin) { return $true }
+    Show-Aviso 'Precisa abrir o TurboPC como administrador' 'Sem isso o TurboPC só mostra: nada é mudado.'
+    $false
+}
+
+# A chave volta para onde estava e só muda depois que o Windows confirmar na releitura
+function Start-InicializacaoReal($Item, [bool]$Ligar, $Chave) {
+    $Item.Ligado = -not $Ligar
+    $Chave.IsChecked = -not $Ligar
+    if (-not (Test-PodeMudar)) { return }
+    $Chave.IsEnabled = $false
+    $corpo = { param($P) Set-Inicializacao -Item $P.Item -Ligar $P.Ligar }
+    $null = Start-Trabalho -Tipo inicializacao -Corpo $corpo -P @{ Item = $Item; Ligar = $Ligar } -ComBiblioteca -Contexto @{ Item = $Item; Chave = $Chave; Visita = $App.Visita } -AoFim {
+        param($t, $fim, $erro)
+        $c = $t.Contexto
+        if ($erro) { $fim = @{ Resultado = 'naocomprovado'; Ligado = [bool]$c.Item.Ligado; Texto = "Não deu para mudar: $erro" } }
+        $c.Item.Ligado = $fim.Ligado
+        $c.Chave.IsChecked = $fim.Ligado; $c.Chave.IsEnabled = $true
+        # a mesma lista aparece em Programas: os dois guardam o mesmo estado
+        foreach ($i in @($Ligacao.Inicializacao.Itens) + @($Ligacao.Programas.Inicializacao)) {
+            if ($i -and $i.Nome -eq $c.Item.Nome -and $i.Escopo -eq $c.Item.Escopo) { $i.Ligado = $fim.Ligado }
+        }
+        if ($c.Visita -ne $App.Visita) { Update-Tela }
+        if ($fim.Resultado -ne 'mudou') { Show-Aviso $c.Item.Nome $fim.Texto }
+    }
+}
+
+# o texto do que será instalado é o do motor; nada acontece sem o "Instalar"
+function Confirm-LeitorReal {
+    if (-not (Test-PodeMudar)) { return }
+    Show-Confirmacao -Titulo 'Medir o processador?' -Texto $Global:TextoLeitor -Acao 'Instalar' -AoConfirmar {
+        $null = Start-Trabalho -Tipo leitor -Corpo { Install-LeitorTemperatura -Confirmado } -AoFim {
+            param($t, $fim, $erro)
+            if ($erro) { $fim = @{ Ok = $false; Texto = "Não deu para instalar o leitor: $erro" } }
+            if ($fim.Ok) { Start-VerificacaoReal -Ids temperatura }
+            Show-Aviso 'Leitor de temperatura' $fim.Texto
+        }
+    }
+}
+
 function Get-AcoesReais {
-    @{
+    $acoes = @{
         Verificar = { Start-VerificacaoReal }
         Sintoma = { param($s) Start-VerificacaoReal -Ids $s.Verificacoes -Sintoma }
         Corrigir = { param($r, $c) Start-CorrecaoReal $r $c }
@@ -445,7 +514,10 @@ function Get-AcoesReais {
         ReparoCompleto = { Confirm-ReparoReal }
         Executar = { param($item, $botao) Start-FerramentaReal $item $botao }
         SalvarRelatorio = { Save-RelatorioReal }
+        AlternarInicializacao = { param($item, $ligar, $chave) Start-InicializacaoReal $item $ligar $chave }
+        AtivarTemperatura = { Confirm-LeitorReal }
     }
+    $acoes
 }
 
 function Get-DadosDoInicio {
@@ -492,6 +564,7 @@ function Register-TelasReais {
     $Telas.Clear()
     Register-Tela -Id inicio -Nome 'Início' -Icone home -Construir { New-TelaInicio -Dados (Get-DadosDoInicio) }
     Register-Tela -Id reparar -Nome 'Reparar' -Icone wrench -Construir { New-VistaDoReparar }
+    Register-Tela -Id limpar -Nome 'Limpar' -Icone broom -Construir { New-VistaDoLimpar }
 }
 
 # Depois que a janela existe: começa as leituras quando ela aparecer e não deixa fechar no meio de um reparo
@@ -499,9 +572,9 @@ function Connect-Janela($Janela) {
     $Janela.add_ContentRendered({ Start-LeituraInicial; Start-Medidas })
     $Janela.add_Closing({
         param($s, $e)
-        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta' -and -not $Ligacao.Fechar) {
+        if ($Ligacao.Trabalho.Tipo -in 'correcao', 'reparo', 'ferramenta', 'leitor', 'limpeza', 'chave', 'modo', 'programa', 'desfazer', 'ponto' -and -not $Ligacao.Fechar) {
             $e.Cancel = $true
-            Show-Confirmacao -Titulo 'Fechar no meio do reparo?' -Texto 'Um reparo está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
+            Show-Confirmacao -Titulo 'Fechar no meio?' -Texto 'Uma mudança está rodando. Interromper pode deixar o Windows pela metade.' -Acao 'Fechar mesmo assim' -AoConfirmar {
                 $Ligacao.Fechar = $true; $App.Janela.Close()
             }
         }

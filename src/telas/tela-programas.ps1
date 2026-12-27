@@ -10,7 +10,8 @@ function Get-IconeDoPrograma($Programa) {
 function New-LinhaInicializacao($Programa, $Dados) {
     $chave = New-Chave $Programa.Nome -Ligada:([bool]$Programa.Ligado)
     $chave.Tag = @{ Item = $Programa; Dados = $Dados }
-    $chave.add_Click({ $t = $this.Tag; $t.Item.Ligado = [bool]$this.IsChecked; Invoke-Acao $t.Dados 'AlternarInicializacao' $t.Item $t.Item.Ligado })
+    # a ação recebe a chave: a de verdade a devolve ao lugar até o Windows confirmar
+    $chave.add_Click({ $t = $this.Tag; $t.Item.Ligado = [bool]$this.IsChecked; Invoke-Acao $t.Dados 'AlternarInicializacao' $t.Item $t.Item.Ligado $this })
     New-Linha -Icone (Get-IconeDoPrograma $Programa) -Texto $Programa.Nome -Direita $chave
 }
 

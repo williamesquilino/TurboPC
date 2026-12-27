@@ -45,23 +45,26 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # -Verificar só lê: roda sem administrador, com o que der para ler
+# $ModoLeituraSeNegar (a janela 2.0): quem nega a elevação segue só lendo, em vez de sair
+$ModoLeitura = $false
 if (-not $isAdmin -and -not $List -and -not $Verificar) {
     $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($Auto)           { $argLine += ' -Auto' }
     if ($Tasks)          { $argLine += ' -Tasks ' + ($Tasks -join ',') }
     if ($NoRestorePoint) { $argLine += ' -NoRestorePoint' }
-    $argLine += " -Perfil $Perfil"
+    if ($Perfil)         { $argLine += " -Perfil $Perfil" }
     if (-not $Auto)      { $argLine = '-WindowStyle Hidden ' + $argLine }
     try {
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argLine
     } catch {
-        Write-Host 'O TurboPC precisa ser executado como administrador.' -ForegroundColor Red
+        if ($ModoLeituraSeNegar) { $ModoLeitura = $true }
+        else { Write-Host 'O TurboPC precisa ser executado como administrador.' -ForegroundColor Red }
     }
-    exit
+    if (-not $ModoLeitura) { exit }
 }
 
 $Global:TLogFile = $null
-if (-not $Verificar) {
+if (-not $Verificar -and -not $ModoLeitura) {
     $LogDir = Join-Path $env:ProgramData 'TurboPC\logs'
     if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
     $Global:TLogFile = Join-Path $LogDir ('TurboPC_{0}_{1}.log' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
@@ -4251,6 +4254,15 @@ Desenvolvimento;Node.js LTS;OpenJS.NodeJS.LTS;nodejs-lts;^Node\.js;JavaScript fo
         if ($Bytes -ge 1GB) { [string]::Format($br, '{0:0.#} GB', $Bytes / 1GB) }
         else { [string]::Format($br, '{0:0} MB', [math]::Max(1, $Bytes / 1MB)) }
     }
+
+    # Área de Trabalho de quem está logado (pode estar no OneDrive); sem outro usuário, a da conta atual
+    function Get-UserDesktop {
+        if (-not $Global:UserHive) { return [Environment]::GetFolderPath('Desktop') }
+        $key = Get-Item (Resolve-UserPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') -ErrorAction SilentlyContinue
+        $raw = if ($key) { [string]$key.GetValue('Desktop', $null, 'DoNotExpandEnvironmentNames') }
+        $path = if ($raw) { $raw -replace '%USERPROFILE%', $Global:TargetProfile } else { "$($Global:TargetProfile)\Desktop" }
+        if (Test-Path -LiteralPath $path) { $path } else { "$($Global:TargetProfile)\Desktop" }
+    }
     # Os lugares saem da própria Action: ela roda com a remoção trocada por um anotador, então não há segunda lista.
     # Só roda Action que passa no filtro abaixo; o resto sai como "não medido".
     $Global:ComandosDeLimpeza = 'Clear-PathContents', 'Get-ProfilePaths', 'Write-TLog', 'Format-Size', 'Stop-Service', 'Start-Service',
@@ -6606,16 +6618,6 @@ pre{background:#0e1117;color:#c9d1e0;padding:16px;border-radius:12px;white-space
     Write-TLog "Relatório salvo em $file (cópia em $keep)" 'OK'
     Start-Process $file
 }
-
-# Área de Trabalho de quem está logado (pode estar no OneDrive); sem outro usuário, a da conta atual
-function Get-UserDesktop {
-    if (-not $Global:UserHive) { return [Environment]::GetFolderPath('Desktop') }
-    $key = Get-Item (Resolve-UserPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') -ErrorAction SilentlyContinue
-    $raw = if ($key) { [string]$key.GetValue('Desktop', $null, 'DoNotExpandEnvironmentNames') }
-    $path = if ($raw) { $raw -replace '%USERPROFILE%', $Global:TargetProfile } else { "$($Global:TargetProfile)\Desktop" }
-    if (Test-Path -LiteralPath $path) { $path } else { "$($Global:TargetProfile)\Desktop" }
-}
-
 # ---------------------------------------------------------------- monitor em tempo real
 # Thread separada que lê os contadores de desempenho do Windows uma vez por segundo enquanto a aba Monitor está aberta.
 $monitorWorker = {

@@ -1,7 +1,7 @@
 ﻿# Início e Reparar ligados ao motor, com o motor injetado: o motor é o de verdade, só as pontas
 # (verificações, tarefas e leituras do PC) são de mentira. Nada lê nem muda o Windows.
 $raizTelas = Join-Path (Split-Path $PSScriptRoot) 'src\telas'
-foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao') {
+foreach ($p in @('tema', 'icones', 'controles', 'janela') + @(Get-ChildItem $raizTelas -Filter tela-*.ps1 | ForEach-Object BaseName) + 'previa', 'ligacao', 'ligacao-telas') {
     $f = Join-Path $raizTelas "$p.ps1"; if (Test-Path $f) { . $f }
 }
 $EstilosXaml = [IO.File]::ReadAllText((Join-Path $raizTelas 'estilos.xaml'))
@@ -33,7 +33,7 @@ function Wait-Ate([scriptblock]$Condicao, [int]$Segundos = 20) {
 function Wait-Trabalho { Wait-Ate { -not (Test-Ocupado) } }
 
 # motor de verdade mais as trocas de cada teste
-$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
+$motorReal = @($DiagLibrary, $CorrecaoLibrary, $ReparoLibrary, $RelatorioLibrary, $DadosLibrary | ForEach-Object { ". {$($_.ToString())}" }) -join "`r`n"
 $semVerificacoes = '$Global:Verificacoes.Clear()'
 function New-VerificacaoFalsa([string]$Id, [string]$Nome, [string]$Corpo, [int]$Limite = 10, [string]$Extra = '') {
     "Add-Verificacao -Id $Id -Nome '$Nome' -Icone info_20_regular -Limite $Limite $Extra -Coletar { @{ n = 1 } } -Avaliar { param(`$d) $Corpo }"
@@ -60,9 +60,9 @@ function New-JanelaLigada([string]$Trocas = $tudoCerto, [string]$Biblioteca = ''
     New-Janela -SemMovimento
 }
 
-Teste 'sem -Exemplo so existem Inicio e Reparar, sem nada inventado' {
+Teste 'sem -Exemplo so entram as telas ligadas, sem nada inventado' {
     $null = New-JanelaLigada
-    Igual 'inicio,reparar' ($Telas.Keys -join ',')
+    Igual 'inicio,reparar,limpar' ($Telas.Keys -join ',')
     $t = Get-Textos
     Verdade ($t -contains 'Ainda não verificado')
     foreach ($inventado in 'Ryzen 5 3600', 'GTX 1660 SUPER', 'Desligou sozinho 7 vezes', 'Steam', '4,2 GB liberados') { Verdade ($t -notcontains $inventado) }
@@ -76,19 +76,19 @@ Teste 'medidor nao medido mostra traco, nunca zero' {
     Verdade ($t -contains '0%'); Verdade ($t -contains 'Processador de teste'); Verdade ($t -contains 'Placa de teste')
     Igual 3 @($t | Where-Object { $_ -eq '–' }).Count
 }
-Teste 'leitura inicial traz programas e recentes de verdade, sem chave que finja desligar' {
+Teste 'leitura inicial traz programas e recentes de verdade, com chaves' {
     $falsa = @'
-function Get-StartupEntries { [pscustomobject]@{ Name = 'Programa B'; Enabled = $false }; [pscustomobject]@{ Name = 'Programa A'; Enabled = $true } }
+function Get-StartupEntries { [pscustomobject]@{ Name = 'Programa B.lnk'; Enabled = $false; Approved = 'x' }; [pscustomobject]@{ Name = 'Programa A'; Enabled = $true; Approved = 'x' } }
 function Get-UndoRuns { [pscustomobject]@{ Label = 'Correção: Acertar o relógio'; Date = (Get-Date).ToString('s') } }
 '@
-    $null = New-JanelaLigada -Biblioteca $falsa
+    $null = New-JanelaLigada "$tudoCerto`r`n$falsa"
     Start-LeituraInicial
     Wait-Ate { $null -ne $Ligacao.Inicializacao }
-    Assert-Texto 'Programa A', 'Programa B', 'Ligado', 'Desligado', 'Correção: Acertar o relógio', 'Hoje'
-    Verdade (-not (Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.Controls.Primitives.ToggleButton] }))
+    Assert-Texto 'Programa A', 'Programa B', 'Correção: Acertar o relógio', 'Hoje'
+    Verdade ([bool](Get-PorNome 'Programa A').IsChecked); Verdade (-not (Get-PorNome 'Programa B').IsChecked)
 }
 Teste 'leitura que falha nao deixa Lendo para sempre nem inventa lista vazia' {
-    $null = New-JanelaLigada -Biblioteca "function Get-StartupEntries { throw 'x' }; function Get-UndoRuns { throw 'x' }"
+    $null = New-JanelaLigada "$tudoCerto`r`nfunction Get-StartupEntries { throw 'x' }; function Get-UndoRuns { throw 'x' }"
     Start-LeituraInicial
     Wait-Ate { $null -ne $Ligacao.Inicializacao }
     Verdade (@(Get-Textos | Where-Object { $_ -eq 'Não deu para ler' }).Count -ge 2)
@@ -325,12 +325,11 @@ Teste 'verificar no meio de um reparo entra uma vez so na fila e avisa' {
     Remove-Item $marca -ErrorAction SilentlyContinue
 }
 Teste 'a biblioteca de verdade e o motor carregam juntos na thread' {
-    $inicializacao = [IO.File]::ReadAllText((Join-Path (Split-Path $raizTelas) 'interface\inicializacao.ps1'))
-    Initialize-Ligacao -Motor $motorReal -Biblioteca ". {$($TaskLibrary.ToString())}`r`n$inicializacao" -Admin $false
+    Initialize-Ligacao -Motor $motorReal -Biblioteca ". {$($TaskLibrary.ToString())}" -Admin $false
     $caixa = @{}
     # só pergunta se as funções existem: nada é executado
     $null = Start-Trabalho -Tipo leitura -ComBiblioteca -Corpo {
-        @{ Faltam = @('Invoke-TTasks', 'Invoke-Correcao', 'Get-EtapasPadrao', 'New-TRestorePoint', 'Get-StartupEntries', 'Get-UndoRuns' | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }) -join ','
+        @{ Faltam = @('Invoke-TTasks', 'Invoke-Correcao', 'Get-EtapasPadrao', 'New-TRestorePoint', 'Get-StartupEntries', 'Get-UndoRuns', 'Get-UserDesktop', 'Get-ItensLimpeza', 'Set-Chave' | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }) -join ','
            Tarefas = @($TTasks).Count }
     } -Contexto $caixa -AoFim { param($t, $fim, $erro) $t.Contexto.Fim = $fim; $t.Contexto.Erro = $erro }
     Wait-Trabalho
@@ -363,3 +362,207 @@ Teste 'toda verificacao e todo sintoma tem icone' {
     foreach ($v in $Global:Verificacoes) { Verdade ((Get-IconeDaVerificacao $v.Id) -ne 'info_20_regular'); Verdade $Icones.ContainsKey((Get-IconeDaVerificacao $v.Id)) }
     foreach ($s in Get-Sintomas) { Verdade $Icones.ContainsKey($s.Icone) }
 }
+
+# ------------------------------------------------------------ administrador
+
+Teste 'negar a elevacao segue em modo leitura; sem negar, a 1.x continua saindo' {
+    $arquivo = Join-Path (Split-Path $raizTelas) 'core\elevacao.ps1'
+    $filho = Join-Path $env:TEMP "tpc2-elev-$PID.ps1"
+    $corpo = "function Start-Process { throw 'negado' }`r`n`$ModoLeituraSeNegar = `$args[0] -eq 'leitura'`r`n" + [IO.File]::ReadAllText($arquivo) + "`r`n'seguiu:' + `$ModoLeitura"
+    [IO.File]::WriteAllText($filho, $corpo, (New-Object Text.UTF8Encoding $true))
+    try {
+        if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return }
+        $sim = powershell -NoProfile -ExecutionPolicy Bypass -File $filho leitura 6>$null
+        Verdade ($sim -contains 'seguiu:True')
+        $nao = powershell -NoProfile -ExecutionPolicy Bypass -File $filho nada 6>$null
+        Verdade (-not (@($nao) -like 'seguiu*'))
+    } finally { Remove-Item $filho -ErrorAction SilentlyContinue }
+}
+
+# ------------------------------------------------------------ temperatura
+
+$temperaturaSemCpu = @(
+    $semVerificacoes
+    New-VerificacaoFalsa temperatura 'Temperatura' "New-Resultado -Id temperatura -Estado certo -Texto 'Temperatura normal: disco 40' -Dados @{ Processador = `$null }"
+    New-VerificacaoFalsa internet 'Internet' "New-Resultado -Id internet -Estado certo -Texto 'ok'"
+) -join "`r`n"
+Teste 'temperatura sem o processador nao leva marca de certo e diz o que faltou' {
+    $null = New-JanelaLigada $temperaturaSemCpu
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Temperatura', 'Processador não medido'
+    Igual 1 @(Get-Arvore $UI.Conteudo.Content | Where-Object { $_ -is [Windows.FrameworkElement] -and [Windows.Automation.AutomationProperties]::GetName($_) -eq 'Sem problema' }).Count
+}
+Teste 'medir processador pede confirmacao, instala fora da janela e confere de novo' {
+    $env:TPC2_LEITOR = Join-Path $env:TEMP "tpc2-leitor-$PID"; Remove-Item $env:TPC2_LEITOR -ErrorAction SilentlyContinue
+    $falso = "function Install-LeitorTemperatura { param([switch]`$Confirmado) Set-Content -LiteralPath `$env:TPC2_LEITOR -Value `"`$Confirmado`"; @{ Ok = `$true; Texto = 'Leitor instalado' } }"
+    $null = New-JanelaLigada "$temperaturaSemCpu`r`n$falso"
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Medir processador')
+    Verdade ((Get-Textos $UI.Camada) -contains $Global:TextoLeitor)
+    Verdade (-not (Test-Path $env:TPC2_LEITOR))
+    Push-Botao (Get-PorNome 'Instalar' $UI.Camada)
+    Wait-Trabalho
+    Igual 'True' (Get-Content $env:TPC2_LEITOR)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Leitor instalado')
+    Remove-Item $env:TPC2_LEITOR -ErrorAction SilentlyContinue
+}
+Teste 'com o leitor ja instalado nao ha botao de medir' {
+    $trocas = $temperaturaSemCpu.Replace('Processador = $null', 'Processador = $null; PrecisaDriver = $false')
+    $null = New-JanelaLigada $trocas
+    Start-VerificacaoReal; Wait-Trabalho
+    Assert-Texto 'Processador não medido'
+    Verdade (-not (Get-PorNome 'Medir processador'))
+}
+Teste 'sem administrador o leitor nao e instalado' {
+    $null = New-JanelaLigada $temperaturaSemCpu -SemAdmin
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Medir processador')
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+}
+
+# ------------------------------------------------------------ inicialização, relatório, limpar, medidores
+
+$entradas = @'
+$Global:Marca = $env:TPC2_MARCA
+function Get-StartupEntries { [pscustomobject]@{ Name = 'Programa A'; Enabled = -not (Test-Path $Global:Marca); Approved = 'x' } }
+function Set-StartupEntry($e, $ligar) { Start-Sleep -Milliseconds 300; if (-not $ligar) { Set-Content -LiteralPath $Global:Marca -Value 1 } }
+function Get-UndoRuns { }
+'@
+Teste 'chave de abrir com o Windows so muda depois de reler' {
+    $env:TPC2_MARCA = Join-Path $env:TEMP "tpc2-ini-$PID"; Remove-Item $env:TPC2_MARCA -ErrorAction SilentlyContinue
+    $null = New-JanelaLigada "$tudoCerto`r`n$entradas"
+    Start-LeituraInicial; Wait-Ate { $null -ne $Ligacao.Inicializacao }
+    $c = Get-PorNome 'Programa A'
+    $c.IsChecked = $false; Push-Botao $c
+    Verdade ([bool]$c.IsChecked); Verdade (-not $c.IsEnabled)
+    Wait-Trabalho
+    Verdade (-not (Get-PorNome 'Programa A').IsChecked)
+    Remove-Item $env:TPC2_MARCA -ErrorAction SilentlyContinue
+}
+Teste 'gravacao que nao pega deixa a chave onde estava e avisa' {
+    $env:TPC2_MARCA = Join-Path $env:TEMP "tpc2-ini2-$PID"; Remove-Item $env:TPC2_MARCA -ErrorAction SilentlyContinue
+    $null = New-JanelaLigada "$tudoCerto`r`n$entradas`r`nfunction Set-StartupEntry { }"
+    Start-LeituraInicial; Wait-Ate { $null -ne $Ligacao.Inicializacao }
+    $c = Get-PorNome 'Programa A'; $c.IsChecked = $false; Push-Botao $c
+    Wait-Trabalho
+    Verdade ([bool](Get-PorNome 'Programa A').IsChecked)
+    Verdade (@(Get-Textos $UI.Camada | Where-Object { $_ -like 'Não mudou*' }).Count)
+}
+Teste 'sem administrador a chave nao grava' {
+    $env:TPC2_MARCA = Join-Path $env:TEMP "tpc2-ini3-$PID"; Remove-Item $env:TPC2_MARCA -ErrorAction SilentlyContinue
+    $null = New-JanelaLigada "$tudoCerto`r`n$entradas" -SemAdmin
+    Start-LeituraInicial; Wait-Ate { $null -ne $Ligacao.Inicializacao }
+    $c = Get-PorNome 'Programa A'; $c.IsChecked = $false; Push-Botao $c
+    Verdade (-not (Test-Ocupado)); Verdade ([bool]$c.IsChecked)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+}
+Teste 'relatorio vai para a Area de Trabalho de quem esta logado' {
+    $pasta = Join-Path $env:TEMP "tpc2-mesa-$PID"
+    $env:TPC2_MESA = $pasta
+    $null = New-JanelaLigada "$quatroEstados`r`nfunction Get-UserDesktop { `$env:TPC2_MESA }; function Get-StartupEntries { }; function Get-UndoRuns { }"
+    Start-LeituraInicial; Wait-Ate { $null -ne $Ligacao.Inicializacao }
+    Igual $pasta $Ligacao.Mesa
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Salvar relatório'); Wait-Trabalho
+    try { Igual 1 @(Get-ChildItem $pasta -Filter *.html).Count } finally { Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Teste 'Limpar vai para a tela do TurboPC, nao para o Windows' {
+    $trocas = @($semVerificacoes; New-VerificacaoFalsa espaco 'Espaço' "New-Resultado -Id espaco -Estado atencao -Texto 'Pouco espaço' -Correcao limpar") -join "`r`n"
+    $null = New-JanelaLigada $trocas
+    $Telas.limpar.Construir = { New-Cabecalho 'Limpar de teste' }
+    Start-VerificacaoReal; Wait-Trabalho
+    Push-Botao (Get-PorNome 'Limpar: Pouco espaço')
+    Igual 'limpar' $App.Tela
+    Igual 0 $abertos.Count
+}
+Teste 'WMI parado nos medidores mostra Nao medido, nunca Lendo para sempre' {
+    $null = New-JanelaLigada "$tudoCerto`r`nfunction Invoke-ComLimite { @{ Respondeu = `$false } }"
+    Start-Medidas
+    Wait-Ate { $Ligacao.Medidas.Memoria.Legenda -ne 'Lendo…' }
+    foreach ($m in $Ligacao.Medidas.Values) { Igual 'Não medido' $m.Legenda; Igual $null $m.Valor }
+    Verdade ((Get-Textos) -notcontains 'Lendo…' -or -not $Ligacao.Inicializacao)
+    foreach ($t in $Ligacao.Soltos) { $t.Controle.Cancelar = $true }
+}
+Teste 'leitura que nao volta estoura o limite e avisa' {
+    $null = New-JanelaLigada
+    $caixa = @{}
+    $null = Start-Trabalho -Tipo leitura -Solto -Limite 1 -Corpo { Start-Sleep 30; @{} } -Contexto $caixa -AoFim { param($t, $fim, $erro) $t.Contexto.Erro = $erro }
+    Wait-Ate { $caixa.ContainsKey('Erro') } 10
+    Igual 'o Windows não respondeu' $caixa.Erro
+    Igual 0 $Ligacao.Soltos.Count
+}
+
+# ------------------------------------------------------------ Limpar
+
+function Get-Lido([string]$Chave) { Wait-Ate { $Ligacao.Lido.ContainsKey($Chave) } 30 }
+$env:TPC2_FEITO = Join-Path $env:TEMP "tpc2-feito-$PID"
+function Get-Feito { if (Test-Path $env:TPC2_FEITO) { @(Get-Content $env:TPC2_FEITO) } else { @() } }
+function Reset-Feito { Remove-Item $env:TPC2_FEITO -ErrorAction SilentlyContinue }
+
+$limpezaFalsa = @'
+function Get-ItensLimpeza { param($Progresso, $Controle)
+    & $Progresso 50 'Temporários'
+    @{ Id = 'temp'; Nome = 'Temporários'; Icone = 'document_20_regular'; Descricao = 'd'; Aviso = ''; Marcado = $true; Tamanho = 1GB; Medido = $true; Parcial = $false; Motivo = $null }
+    @{ Id = 'wucache'; Nome = 'Atualizações antigas'; Icone = 'arrow_sync_20_regular'; Descricao = 'd'; Aviso = ''; Marcado = $true; Tamanho = 200MB; Medido = $true; Parcial = $true; Motivo = 'há pastas fechadas' }
+    @{ Id = 'cleanmgr'; Nome = 'Limpeza do Windows'; Icone = 'broom_20_regular'; Descricao = 'd'; Aviso = 'demora'; Marcado = $false; Tamanho = $null; Medido = $false; Parcial = $false; Motivo = 'o Windows decide' }
+    @{ Id = 'recycle'; Nome = 'Lixeira'; Icone = 'bin_recycle_20_regular'; Descricao = 'd'; Aviso = 'Apaga de vez.'; Marcado = $true; Tamanho = 0; Medido = $true; Parcial = $false; Motivo = $null }
+}
+function Invoke-TTasks { param($Ids, $Label, [switch]$PassThru, [switch]$Historico, $OnProgress, [switch]$RestorePoint)
+    Add-Content $env:TPC2_FEITO ($Ids -join ',')
+    $Global:TotalFreed = [long](700MB)
+    foreach ($i in $Ids) { [pscustomobject]@{ Id = $i; Ok = $true; Mensagem = 'ok' } }
+}
+'@
+function New-JanelaDeLimpar([switch]$SemAdmin) {
+    Reset-Feito
+    $null = New-JanelaLigada "$tudoCerto`r`n$limpezaFalsa" -SemAdmin:$SemAdmin
+    Show-Tela 'limpar'; Get-Lido limpar
+}
+
+Teste 'limpar mostra o medido, o pelo menos e o nao medido, nunca zero no lugar' {
+    New-JanelaDeLimpar
+    Assert-Texto '1,0 GB', 'pelo menos 200 MB', 'Não medido', '0 MB', 'Limpar pelo menos 1,2 GB'
+    Verdade (-not (Get-PorNome 'Analisar o espaço do disco'))
+}
+Teste 'limpar confirma, pergunta a parte pela Lixeira e mostra o liberado de verdade' {
+    New-JanelaDeLimpar
+    Push-Botao (Get-PorNome 'Limpar pelo menos 1,2 GB')
+    Push-Botao (Get-PorNome 'Limpar' $UI.Camada)
+    Verdade ((Get-Textos $UI.Camada) -contains 'Esvaziar a Lixeira também?')
+    Igual 0 @(Get-Feito).Count
+    Push-Botao (Get-PorNome 'Esvaziar e limpar' $UI.Camada)
+    Wait-Trabalho
+    Igual 'temp,wucache,recycle' (Get-Feito)
+    Assert-Texto 'Pelo menos 700 MB liberados'
+}
+Teste 'cancelar na Lixeira nao limpa nada' {
+    New-JanelaDeLimpar
+    Push-Botao (Get-PorNome 'Limpar pelo menos 1,2 GB')
+    Push-Botao (Get-PorNome 'Limpar' $UI.Camada)
+    Push-Botao (Get-PorNome 'Cancelar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+}
+Teste 'sem administrador nao limpa' {
+    New-JanelaDeLimpar -SemAdmin
+    Push-Botao (Get-PorNome 'Limpar pelo menos 1,2 GB')
+    Push-Botao (Get-PorNome 'Limpar' $UI.Camada)
+    Push-Botao (Get-PorNome 'Esvaziar e limpar' $UI.Camada)
+    Verdade (-not (Test-Ocupado)); Igual 0 @(Get-Feito).Count
+    Verdade ((Get-Textos $UI.Camada) -contains 'Precisa abrir o TurboPC como administrador')
+}
+Teste 'a medicao mostra progresso e cancelar chega a quem mede' {
+    $lenta = @'
+function Get-ItensLimpeza { param($Progresso, $Controle)
+    & $Progresso 10 'Navegadores'
+    while (-not $Controle.Cancelar) { Start-Sleep -Milliseconds 50 }
+    @{ Id = 'temp'; Nome = 'Temporários'; Icone = 'document_20_regular'; Descricao = 'd'; Marcado = $true; Tamanho = $null; Medido = $false; Parcial = $false; Motivo = 'cancelado' }
+}
+'@
+    $null = New-JanelaLigada "$tudoCerto`r`n$lenta"
+    Show-Tela 'limpar'
+    Wait-Ate { (Get-Textos) -contains 'Medindo Navegadores… 10%' }
+    Push-Botao (Get-PorNome 'Cancelar')
+    Get-Lido limpar
+    Assert-Texto 'Não medido', 'Limpar'
+}
+

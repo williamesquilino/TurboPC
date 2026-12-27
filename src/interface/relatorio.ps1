@@ -42,13 +42,3 @@ pre{background:#0e1117;color:#c9d1e0;padding:16px;border-radius:12px;white-space
     Write-TLog "Relatório salvo em $file (cópia em $keep)" 'OK'
     Start-Process $file
 }
-
-# Área de Trabalho de quem está logado (pode estar no OneDrive); sem outro usuário, a da conta atual
-function Get-UserDesktop {
-    if (-not $Global:UserHive) { return [Environment]::GetFolderPath('Desktop') }
-    $key = Get-Item (Resolve-UserPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') -ErrorAction SilentlyContinue
-    $raw = if ($key) { [string]$key.GetValue('Desktop', $null, 'DoNotExpandEnvironmentNames') }
-    $path = if ($raw) { $raw -replace '%USERPROFILE%', $Global:TargetProfile } else { "$($Global:TargetProfile)\Desktop" }
-    if (Test-Path -LiteralPath $path) { $path } else { "$($Global:TargetProfile)\Desktop" }
-}
-
